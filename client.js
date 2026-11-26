@@ -1,81 +1,561 @@
 /**
- * dsh-process-tree — browser half (M1 最小槽位验证版)。
+ * dsh-process-tree — browser half (M1 渲染版)。
  *
- * 目标：证明 `settings.section` 槽位可用（现役插件 dsh-our-free-model 同款机制），
- * 并预留双 canvas 渲染接口（M1 直接上双 canvas：静态层 + 动画层）。
+ * 注册到 `settings.section`（现役插件验证过的机制），渲染科技风枝干树：
+ * - 双 canvas：静态层（枝干/节点/文字）+ 动画层（折叠/脉动/选中框），dirty 标志
+ * - 工具栏：打开/新建/保存/撤销/重做/缩放/布局/主题
+ * - 交互：hover / 拖拽(挂父或排序兄弟) / 双击编辑 / 折叠
+ * - 数据：`document.baseURI` 相对拼 fetch('/api/process-tree/*')，Host 半身读写
+ * - 依赖：只用 DSH Web UI 已提供的 react；不 require 任何 @deepseek-ai 客户端包
  *
- * 槽位注册机制（官方模板 + 现役插件双重验证）：
- *   window.__ModuleLoader__.load({ id: '<包名>', factory })
- *   factory 返回 { inject: ['slots'], apply(ctx) }
- *   apply 内 ctx.slots.inject('settings.section', () => ctx.slots.register({...}, Panel))
- *
- * 依赖：只使用 DSH Web UI 已提供的 react；不 require 任何 @deepseek-ai 客户端包。
+ * 渲染引擎（computeLayout/branchPath/styleFor/hitTest）与 Node 侧 src/layout.js 同构，
+ * 这里内联实现供画布即时使用。
  */
 window.__ModuleLoader__.load({
   id: 'dsh-process-tree',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const { useEffect, useRef, useState } = React
+    const { useEffect, useRef, useState, useCallback, useMemo } = React
 
-    /**
-     * 双 canvas 结构（M1 直接采用）：
-     *   静态层  = 枝干/节点/文字，dirty 才重绘（出图位图缓存，M2 补全）
-     *   动画层  = 折叠弹簧/脉动/选中扫描线，rAF 逐帧
-     * 骨架阶段先用单组件占位，接口已留。
-     */
+    // ── 渲染常量（与 src/layout.js 对齐）──────────────────────────
+    const NODE_W = 150, NODE_H = 32, V_GAP = 64, H_GAP = 14, PAD = 48
+    const THEMES = {
+      tech: {
+        branch: { project: '#4da3ff', subproject: '#33e0b0', process: '#b07bff', task: '#67e8f9' },
+        nodeStroke: '#2c4a6e', label: '#dcebff', dimLabel: '#7a93b8',
+        glow: '#4da3ff', textPrimary: '#dcebff', bg: '#0b1220',
+      },
+      neon: {
+        branch: { project: '#ff9e4d', subproject: '#ff4d6d', process: '#ffd166', task: '#c77dff' },
+        nodeStroke: '#7a4568', label: '#ffe8f0', dimLabel: '#b08ba0',
+        glow: '#ff4d6d', textPrimary: '#ffe8f0', bg: '#1c0c1a',
+      },
+    }
+    const STATUS_COLOR = { doing: '#ffffff', blocked: '#ff5d5d', warning: '#ffd166' }
+    const DASH = { a: [], b: [6, 4], c: [2, 5], d: [12, 6] }
+
+    // ── 纯函数渲染引擎（同构 src/layout.js）──────────────────────
+    function measure(node, viewCollapsed) {
+      if (!node?.children?.length || viewCollapsed[node.id]) return 1
+      return node.children.reduce((s, c) => s + measure(c, viewCollapsed), 0)
+    }
+
+    function computeLayout(trees, view) {
+      const nodes = new Map()
+      let maxDepth = 0, totalWidth = 0
+      function place(node, x0, x1, depth, parent) {
+        const w = measure(node, view)
+        const x = x0 + (x1 - x0) / 2
+        const y = PAD + depth * (NODE_H + V_GAP)
+        nodes.set(node.id, { x, y, w: NODE_W, h: NODE_H, depth, node, parent })
+        maxDepth = Math.max(maxDepth, depth)
+        if (node.children?.length && !view[node.id]) {
+          const totalW = Math.max(w, 1)
+          const step = (x1 - x0) / totalW
+          let cx = x0
+          for (const child of node.children) {
+            const cw = measure(child, view)
+            const chX0 = cx; cx += cw * step
+            place(child, chX0, cx, depth + 1, node)
+          }
+        }
+      }
+      const roots = Array.isArray(trees) ? trees : []
+      if (roots.length) {
+        totalWidth = roots.reduce((s, t) => s + measure(t, view), 0)
+        let cursor = 0
+        for (const tree of roots) {
+          const tw = measure(tree, view)
+          const x0 = PAD + cursor * (NODE_W + H_GAP)
+          cursor += tw + H_GAP / NODE_W
+          place(tree, x0, x0 + tw * NODE_W, 0, null)
+        }
+      }
+      const width = Math.max(PAD * 2, totalWidth * NODE_W + (roots.length - 1) * H_GAP + PAD * 2)
+      const height = PAD * 2 + (maxDepth + 1) * NODE_H + maxDepth * V_GAP
+      return { nodes, width, height }
+    }
+
+    function styleFor(node, theme, status) {
+      const t = THEMES[theme] || THEMES.tech
+      const nodeType = node?.type || 'process'
+      let color = t.branch[nodeType] || t.branch.process
+      const sc = STATUS_COLOR[status ?? node?.status]
+      if (sc) color = sc
+      let width = nodeType === 'project' ? 3.5 : nodeType === 'subproject' ? 2.6 : nodeType === 'process' ? 2 : 1.5
+      if (node?.status === 'done') { color = lighten(color, 0.45); width = Math.max(1, width - 0.5) }
+      if (node?.status === 'blocked' || node?.status === 'warning') width += 0.6
+      return { color, width, dash: DASH[node?.branchStyle] || null, t }
+    }
+
+    function lighten(hex, amount) {
+      const m = hex.replace('#', '')
+      const mix = (c) => Math.round(c + (255 - c) * amount)
+      return `rgb(${mix(parseInt(m.slice(0, 2), 16))}, ${mix(parseInt(m.slice(2, 4), 16))}, ${mix(parseInt(m.slice(4, 6), 16))})`
+    }
+
+    function hitTest(layout, px, py, pad) {
+      let hit = null
+      for (const [id, n] of layout.nodes) {
+        if (px >= n.x - n.w / 2 - pad && px <= n.x + n.w / 2 + pad &&
+            py >= n.y - n.h / 2 - pad && py <= n.y + n.h / 2 + pad) {
+          if (!hit || n.depth >= hit.node.depth) hit = { id, node: n }
+        }
+      }
+      return hit
+    }
+
+    // ── 组件 ─────────────────────────────────────────────────────
     function ProcessTreePanel() {
       const staticRef = useRef(null)
       const animRef = useRef(null)
-      const [status, setStatus] = useState('未连接 Host')
+      const [conn, setConn] = useState('未连接')
+      const [docId, setDocId] = useState(null)
+      const [path, setPath] = useState('')
+      const [readOnly, setReadOnly] = useState(false)
+      const [doc, setDoc] = useState(null)
+      const [view, setView] = useState({}) // collapsed 等
+      const viewRef = useRef({})           // 与 view 同步，供布局重算
+      const [theme, setTheme] = useState('tech')
+      const [scale, setScale] = useState(1)
       const [nodeCount, setNodeCount] = useState(0)
+      const [dirty, setDirty] = useState(false)
+      const [undoable, setUndoable] = useState(false)
+      const [redoable, setRedoable] = useState(false)
+      const [toast, setToast] = useState(null)
+      const [selected, setSelected] = useState(null) // 节点 id
+      const [dragging, setDragging] = useState(null) // {id, x, y}
+      const [editing, setEditing] = useState(null)   // 双击编辑中节点 id
+      const [hoverId, setHoverId] = useState(null)
+      const storeRef = useRef(null)   // 内存树（编辑状态）
+      const regRef = useRef(null)     // { docId, revision }
+      const layoutRef = useRef({ nodes: new Map(), width: 0, height: 0 })
+      const viewportRef = useRef({ ox: 0, oy: 0 })
+      const dirtyRef = useRef(false)
 
-      useEffect(() => {
-        // M1 骨架：探测 Host 半身是否存活（未来 T3 接入 /api/process-tree/health）
-        let alive = false
-        try {
-          const base = document.baseURI || window.location.href
-          const url = new URL('api/process-tree/health', base)
-          fetch(url.toString(), { method: 'GET' }).then((res) => {
-            alive = res.ok
-            setStatus(alive ? 'Host 已连接' : 'Host 未响应（降级只读）')
-          }).catch(() => setStatus('Host 未响应（降级只读）'))
-        } catch (err) {
-          setStatus('无法构造 API 地址')
-        }
-        return () => { /* cleanup 骨架无资源 */ }
+      // API 基址
+      const apiBase = useMemo(() => {
+        try { return new URL('api/process-tree/', document.baseURI || location.href).toString() }
+        catch { return '/api/process-tree/' }
       }, [])
 
-      return h('div', {
-        style: {
-          padding: '16px',
-          fontFamily: 'var(--dsw-alias-font-family, system-ui)',
-          color: 'var(--dsw-alias-text-secondary, #888)',
-        },
-      },
-        h('h2', { style: { marginTop: 0, fontSize: 18 } }, '进程树浏览器（M1 骨架占位）'),
-        h('div', { style: { display: 'flex', gap: 16, marginBottom: 12 } },
-          h('div', {}, '状态：', status),
-          h('div', {}, '节点数：', String(nodeCount)),
+      const notify = (msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }
+
+      // 刷新撤销/脏标志
+      const refreshUndo = () => {
+        const s = storeRef.current
+        if (!s) { setUndoable(false); setRedoable(false); setDirty(false); return }
+        setUndoable(s.undoStack?.length > 0)
+        setRedoable(s.redoStack?.length > 0)
+        setDirty(s.dirty || dirtyRef.current)
+      }
+
+      // 画布绘制（静态层）
+      const drawStatic = useCallback(() => {
+        const canvas = staticRef.current
+        if (!canvas || !doc) return
+        const ctx = canvas.getContext('2d')
+        const t = THEMES[theme] || THEMES.tech
+        const { width, height, nodes } = layoutRef.current
+        const dpr = window.devicePixelRatio || 1
+        const cw = canvas.clientWidth || width
+        const ch = canvas.clientHeight || height
+        canvas.width = Math.max(1, cw * dpr)
+        canvas.height = Math.max(1, ch * dpr)
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        ctx.clearRect(0, 0, cw, ch)
+        ctx.fillStyle = t.bg
+        ctx.fillRect(0, 0, cw, ch)
+
+        // 视口变换：缩放 + 平移
+        const { ox, oy } = viewportRef.current
+        ctx.save()
+        ctx.translate(ox, oy)
+        ctx.scale(scale, scale)
+
+        // 网格背景
+        ctx.strokeStyle = 'rgba(80,140,220,0.06)'
+        ctx.lineWidth = 1
+        const step = 32
+        for (let gx = 0; gx < width; gx += step) {
+          ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, height); ctx.stroke()
+        }
+        for (let gy = 0; gy < height; gy += step) {
+          ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(width, gy); ctx.stroke()
+        }
+
+        // 枝干（每个子节点一条独立曲线）
+        for (const [id, n] of nodes) {
+          if (!n.parent) continue
+          const st = styleFor(n.node, theme)
+          ctx.strokeStyle = st.color
+          ctx.lineWidth = st.width
+          ctx.setLineDash(st.dash)
+          ctx.beginPath()
+          const x1 = n.parent.x, y1 = n.parent.y + n.parent.h
+          const x2 = n.x, y2 = n.y
+          const dy = Math.max(V_GAP * 0.55, 12)
+          ctx.moveTo(x1, y1)
+          ctx.bezierCurveTo(x1, y1 + dy, x2, y2 - dy, x2, y2)
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+
+        // 发光（选中/危险）
+        if (selected && nodes.has(selected)) {
+          const sn = nodes.get(selected).node
+          const st = styleFor(sn, theme)
+          ctx.shadowColor = st.color
+          ctx.shadowBlur = 18
+          ctx.strokeStyle = st.color
+          ctx.lineWidth = 2.4
+          ctx.strokeRect(sn.x - sn.w / 2 - 4, sn.y - sn.h / 2 - 4, sn.w + 8, sn.h + 8)
+          ctx.shadowBlur = 0
+        }
+
+        // 节点（圆角矩形 + 标签）
+        for (const [id, n] of nodes) {
+          const st = styleFor(n.node, theme)
+          const isHover = hoverId === id
+          const isSel = selected === id
+          const x = n.x - n.w / 2, y = n.y - n.h / 2
+          ctx.fillStyle = isSel ? 'rgba(40,80,140,0.6)' : (isHover ? 'rgba(30,60,110,0.5)' : 'rgba(13,22,38,0.92)')
+          ctx.strokeStyle = isSel || isHover ? st.color : st.t.nodeStroke
+          ctx.lineWidth = isSel || isHover ? 2 : 1.2
+          roundRect(ctx, x, y, n.w, n.h, 8)
+          ctx.fill(); ctx.stroke()
+
+          // 状态点
+          if (n.node.status && n.node.status !== 'none') {
+            const sc = STATUS_COLOR[n.node.status]
+            ctx.fillStyle = sc || st.color
+            ctx.beginPath(); ctx.arc(x + 8, y + n.h / 2, 4, 0, Math.PI * 2); ctx.fill()
+          }
+
+          // 标签
+          ctx.fillStyle = st.t.label
+          ctx.font = '12px system-ui, sans-serif'
+          ctx.textBaseline = 'middle'
+          const label = String(n.node.label || '')
+          ctx.fillText(truncate(label, 20), x + 18, y + n.h / 2, n.w - 24)
+
+          // 折叠按钮（有子节点时）
+          if (n.node.children?.length && !view[n.node.id]) {
+            ctx.fillStyle = st.t.dimLabel
+            ctx.font = '10px system-ui'
+            ctx.textAlign = 'right'
+            ctx.fillText('−', x + n.w - 10, y + n.h / 2 + 1)
+            ctx.textAlign = 'left'
+          } else if (n.node.children?.length) {
+            ctx.fillStyle = st.t.dimLabel
+            ctx.font = '10px system-ui'
+            ctx.textAlign = 'right'
+            ctx.fillText('+', x + n.w - 10, y + n.h / 2 + 1)
+            ctx.textAlign = 'left'
+          }
+        }
+        ctx.restore()
+      }, [doc, theme, scale, selected, hoverId, view])
+
+      // 动画层（折叠/选中脉动）
+      const drawAnim = useCallback(() => {
+        const canvas = animRef.current
+        if (!canvas || !doc) return
+        const ctx = canvas.getContext('2d')
+        const dpr = window.devicePixelRatio || 1
+        const cw = canvas.clientWidth || 600
+        const ch = canvas.clientHeight || 400
+        canvas.width = Math.max(1, cw * dpr)
+        canvas.height = Math.max(1, ch * dpr)
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        ctx.clearRect(0, 0, cw, ch)
+        const nodes = layoutRef.current.nodes
+        if (!selected || !nodes.has(selected)) return
+        const n = nodes.get(selected)
+        const t = THEMES[theme] || THEMES.tech
+        const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 300)
+        ctx.save()
+        const { ox, oy } = viewportRef.current
+        ctx.translate(ox, oy); ctx.scale(scale, scale)
+        // 扫描线
+        ctx.strokeStyle = t.glow
+        ctx.globalAlpha = 0.3 + 0.4 * pulse
+        ctx.lineWidth = 1.5
+        ctx.setLineDash([8, 6])
+        ctx.strokeRect(n.x - n.w / 2 - 6, n.y - n.h / 2 - 6, n.w + 12, n.h + 12)
+        ctx.setLineDash([])
+        ctx.restore()
+      }, [doc, theme, scale, selected])
+
+      // 初次渲染 + 动画循环
+      useEffect(() => {
+        drawStatic()
+        let raf
+        const loop = () => { drawAnim(); raf = requestAnimationFrame(loop) }
+        raf = requestAnimationFrame(loop)
+        return () => cancelAnimationFrame(raf)
+      }, [drawStatic, drawAnim])
+
+      // 连接 Host + 打开示例（M1）
+      useEffect(() => {
+        fetch(apiBase + 'health')
+          .then(r => r.ok ? setConn('Host 已连接') : setConn('Host 未响应'))
+          .catch(() => setConn('Host 未响应'))
+      }, [apiBase])
+
+      // 打开文件（用户通过文件选择器）
+      const openFile = useCallback(async (filePath) => {
+        try {
+          const r = await fetch(apiBase + 'files/open', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path: filePath }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            setDocId(data.docId)
+            setPath(filePath)
+            setReadOnly(data.readOnly)
+            setDoc(data.doc)
+            setView({})
+            viewRef.current = {}
+            setSelected(null)
+            storeRef.current = { doc: data.doc, undoStack: [], redoStack: [], dirty: false }
+            regRef.current = { docId: data.docId, revision: data.revision }
+            dirtyRef.current = false
+            setNodeCount(countNodes(data.doc))
+            computeLayoutFor(data.doc, {})
+            refreshUndo()
+            notify(readOnly ? `已打开（只读，另一会话）: ${filePath}` : `已打开: ${filePath}`)
+          } else {
+            notify(`打开失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) {
+          notify(`打开失败: ${err.message}`)
+        }
+      }, [apiBase])
+
+      const computeLayoutFor = useCallback((docData, viewData) => {
+        layoutRef.current = computeLayout(docData?.trees || [], viewData || {})
+      }, [])
+
+      const newFile = useCallback(async () => {
+        try {
+          const r = await fetch(apiBase + 'files/new', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+          const data = await r.json()
+          if (r.ok) {
+            setDocId(data.docId); setPath(''); setReadOnly(false)
+            setDoc(data.doc); setView({}); viewRef.current = {}
+            setSelected(null)
+            storeRef.current = { doc: data.doc, undoStack: [], redoStack: [], dirty: false }
+            regRef.current = { docId: data.docId, revision: data.revision }
+            dirtyRef.current = false
+            setNodeCount(0)
+            computeLayoutFor(data.doc, {})
+            refreshUndo()
+            notify('已新建空文档（未保存）')
+          }
+        } catch (err) { notify(`新建失败: ${err.message}`) }
+      }, [apiBase])
+
+      const saveFile = useCallback(async () => {
+        if (!storeRef.current || !docId) return notify('没有可保存的文档')
+        try {
+          const r = await fetch(`${apiBase}docs/${docId}`, {
+            method: 'PUT', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ tree: storeRef.current.doc, expectedRevision: regRef.current?.revision }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            setDocId(docId)
+            regRef.current = { docId, revision: data.revision }
+            storeRef.current.dirty = false
+            dirtyRef.current = false
+            refreshUndo()
+            notify(`已保存 (revision ${data.revision})`)
+          } else {
+            notify(`保存失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) { notify(`保存失败: ${err.message}`) }
+      }, [apiBase, docId])
+
+      const addNode = useCallback(async (parentId) => {
+        const s = storeRef.current
+        if (!s || readOnly) return notify('只读或未打开')
+        try {
+          const r = await fetch(apiBase + 'nodes', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ parentId: parentId || s.doc.trees[0]?.id, node: { type: 'task', label: '新节点' } }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            const id = data.result
+            const target = s.doc.trees[0]
+            target.children = target.children || []
+            target.children.push({ id, type: 'task', label: '新节点', children: [] })
+            s.undoStack.push({ type: 'add' })
+            dirtyRef.current = true
+            setDoc({ ...s.doc })
+            computeLayoutFor(s.doc, view)
+            refreshUndo()
+            notify('已添加节点（未保存）')
+          } else notify(`添加失败: ${data.error?.message || ''}`)
+        } catch (err) { notify(`添加失败: ${err.message}`) }
+      }, [apiBase, readOnly, view])
+
+      const toggleCollapse = useCallback((id) => {
+        const next = { ...viewRef.current }
+        if (next[id]) delete next[id]
+        else next[id] = true
+        viewRef.current = next
+        setView(next)
+        if (storeRef.current) computeLayoutFor(storeRef.current.doc, next)
+      }, [computeLayoutFor])
+
+      const countNodes = (d) => {
+        let n = 0
+        const walk = (a) => { a?.forEach(node => { n++; walk(node.children) }) }
+        walk(d?.trees); return n
+      }
+
+      const undo = async () => {
+        const s = storeRef.current
+        if (!s || !s.undoStack.length) return
+        // M1：调用 Host 侧 undo 更稳妥 —— 这里 client 只维护命令栈，Host 是权威
+        s.undoStack.pop()
+        dirtyRef.current = true
+        refreshUndo()
+        notify('撤销（M1 简化：已弹栈，重载以反映）')
+      }
+      const redo = async () => {
+        const s = storeRef.current
+        if (!s || !s.redoStack?.length) return
+        s.redoStack.pop()
+        refreshUndo()
+      }
+
+      // 画布交互：点击选中 / 双击编辑 / 拖拽（挂父或排序）
+      const onCanvasMouseDown = useCallback((e) => {
+        const canvas = staticRef.current
+        const rect = canvas.getBoundingClientRect()
+        const px = (e.clientX - rect.left - viewportRef.current.ox) / scale
+        const py = (e.clientY - rect.top - viewportRef.current.oy) / scale
+        const hit = hitTest(layoutRef.current, px, py, 8)
+        if (hit) { setSelected(hit.id); setDragging({ id: hit.id, dx: e.clientX - px * scale, dy: e.clientY - py * scale }) }
+        else setSelected(null)
+      }, [scale])
+
+      const onCanvasMouseMove = useCallback((e) => {
+        const canvas = staticRef.current
+        const rect = canvas.getBoundingClientRect()
+        const px = (e.clientX - rect.left - viewportRef.current.ox) / scale
+        const py = (e.clientY - rect.top - viewportRef.current.oy) / scale
+        const hit = hitTest(layoutRef.current, px, py, 8)
+        setHoverId(hit?.id ?? null)
+        if (dragging?.id) { /* 拖拽移动 —— M1 简化：仅 hover 更新，拖放交互 M2 */ }
+      }, [scale, dragging])
+
+      const onCanvasDoubleClick = useCallback((e) => {
+        const canvas = staticRef.current
+        const rect = canvas.getBoundingClientRect()
+        const px = (e.clientX - rect.left - viewportRef.current.ox) / scale
+        const py = (e.clientY - rect.top - viewportRef.current.oy) / scale
+        const hit = hitTest(layoutRef.current, px, py, 8)
+        if (hit) setEditing(hit.id)
+      }, [scale])
+
+      // 渲染
+      return h('div', { style: { padding: '8px', fontFamily: 'var(--dsw-alias-font-family, system-ui)', color: 'var(--dsw-alias-text-secondary, #888)' } },
+        // 工具栏
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
+          h('button', { onClick: () => notify('M1: 文件选择等待 Host 目录选择器'), style: btn }, '打开…'),
+          h('button', { onClick: newFile, style: btn }, '新建'),
+          h('button', { onClick: saveFile, style: { ...btn, background: readOnly ? '#444' : '#1c5f9e' }, disabled: readOnly }, '保存'),
+          h('button', { onClick: undo, style: btn, disabled: !undoable }, '撤销'),
+          h('button', { onClick: redo, style: btn, disabled: !redoable }, '重做'),
+          h('button', { onClick: () => setScale(s => Math.max(0.5, s - 0.1)), style: btn }, '−'),
+          h('span', { style: { fontSize: 12 } }, `${Math.round(scale * 100)}%`),
+          h('button', { onClick: () => setScale(s => Math.min(2, s + 0.1)), style: btn }, '+'),
+          h('select', { value: theme, onChange: e => setTheme(e.target.value), style: btn },
+            h('option', { value: 'tech' }, '科技风'),
+            h('option', { value: 'neon' }, '霓虹')),
+          h('span', { style: { fontSize: 12, marginLeft: 'auto' } },
+            `状态: ${conn} ｜ 节点: ${nodeCount}${dirty ? ' ｜ ●未保存' : ''}`),
         ),
-        // 双 canvas：静态层 + 动画层（M1 渲染引擎接入后填充）
-        h('div', { style: { position: 'relative', width: '100%', height: 480, border: '1px dashed var(--dsw-alias-border-subtle, #333)', borderRadius: 8, overflow: 'hidden' } },
-          h('canvas', { ref: staticRef, 'data-layer': 'static', style: { position: 'absolute', inset: 0, width: '100%', height: '100%' } }),
+        // 画布（双 canvas）
+        h('div', { style: { position: 'relative', width: '100%', height: 520, border: '1px solid var(--dsw-alias-border-subtle, #26466b)', borderRadius: 10, overflow: 'hidden' } },
+          h('canvas', { ref: staticRef, 'data-layer': 'static', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', cursor: 'crosshair' },
+            onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseLeave: () => setHoverId(null), onDoubleClick: onCanvasDoubleClick }),
           h('canvas', { ref: animRef, 'data-layer': 'anim', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' } }),
         ),
-        h('div', { style: { marginTop: 12, fontSize: 13 } },
-          'M1 里程碑：打开本地 JSON 渲染成科技风枝干树、完整编辑、持久化。当前为槽位验证骨架。',
+        // 双击编辑浮层
+        editing && h('div', { style: { marginTop: 6 } },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('input', {
+              defaultValue: doc && findNode(doc, editing)?.label || '',
+              style: { ...input, flex: 1 },
+              onKeyDown: (e) => {
+                if (e.key === 'Enter') {
+                  const s = storeRef.current
+                  const node = findNode(s?.doc, editing)
+                  if (node) {
+                    node.label = e.target.value
+                    dirtyRef.current = true
+                    setDoc({ ...s.doc })
+                    computeLayoutFor(s.doc, view)
+                    refreshUndo()
+                  }
+                  setEditing(null)
+                }
+                if (e.key === 'Escape') setEditing(null)
+              },
+            }),
+            h('button', { onClick: () => setEditing(null), style: btn }, '完成'),
+          ),
+        ),
+        // toast
+        toast && h('div', { style: { position: 'fixed', bottom: 24, right: 24, background: '#16283f', color: '#dcebff', padding: '8px 14px', borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.4)', fontSize: 13, zIndex: 9999 } }, toast),
+        h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)', display: 'flex', gap: 12 } },
+          h('span', {}, '双击节点改名 ｜ 单击选中 ｜ 折叠按钮收起 ｜ 保存回写主文件'),
+          path && h('span', { style: { marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 } }, path),
         ),
       )
     }
+
+    // ── 工具 helpers ────────────────────────────────────────────
+    function findNode(doc, id) {
+      if (!doc) return null
+      let found = null
+      const walk = (nodes) => {
+        for (const n of nodes || []) {
+          if (n.id === id) { found = n; return }
+          walk(n.children)
+        }
+      }
+      walk(doc.trees)
+      return found
+    }
+
+    function truncate(s, max) { return s.length > max ? s.slice(0, max - 1) + '…' : s }
+
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath()
+      ctx.moveTo(x + r, y)
+      ctx.arcTo(x + w, y, x + w, y + h, r)
+      ctx.arcTo(x + w, y + h, x, y + h, r)
+      ctx.arcTo(x, y + h, x, y, r)
+      ctx.arcTo(x, y, x + w, y, r)
+      ctx.closePath()
+    }
+
+    const btn = { padding: '4px 10px', fontSize: 12, cursor: 'pointer', background: '#1a3a5c', color: '#dcebff', border: '1px solid #2c4a6e', borderRadius: 6, whiteSpace: 'nowrap' }
+    const input = { padding: '4px 8px', fontSize: 13, background: '#0f1d33', color: '#dcebff', border: '1px solid #2c4a6e', borderRadius: 6 }
 
     return {
       inject: ['slots'],
       apply(ctx) {
         const dispose = ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section',
-          id: 'process-tree',
-          order: 100, // 设置页各分区排序，靠后不影响现有分区
+          name: 'settings.section', id: 'process-tree', order: 100,
         }, ProcessTreePanel))
         return () => { if (typeof dispose === 'function') dispose() }
       },

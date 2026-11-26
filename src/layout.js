@@ -1,0 +1,181 @@
+/**
+ * dsh-process-tree — 渲染引擎（纯函数，Node 可测；client.js 内联同构实现）。
+ *
+ * 职责（与视觉层分离）：
+ * - computeLayout：递归分层布局（叶子=1 单位宽，内部节点=子节点宽之和，子节点均分父区间）
+ * - branchPath：父→子枝干的三次贝塞尔（每个分项都是分叉点 = 每个子节点一条独立枝干）
+ * - styleFor：type/status/branchStyle → { color, glow, width, dash } 科技风映射
+ * - 折叠（collapsed）参与布局：折叠节点不展开子树宽度
+ *
+ * 坐标系：画布坐标（px）。根树横排在顶部，向下生长。
+ */
+
+export const NODE_W = 150
+export const NODE_H = 32
+export const V_GAP = 64
+export const H_GAP = 14
+export const PAD = 48
+export const TYPES = ['project', 'subproject', 'process', 'task']
+export const STATUSES = ['todo', 'doing', 'done', 'blocked', 'warning', 'none']
+
+/** 主题 A（默认科技风深色）与主题 B（霓虹暖）的枝干颜色。 */
+export const THEMES = {
+  tech: {
+    branch: { project: '#4da3ff', subproject: '#33e0b0', process: '#b07bff', task: '#67e8f9' },
+    nodeFill: 'rgba(13,22,38,0.92)',
+    nodeStroke: '#2c4a6e',
+    label: '#dcebff',
+    dimLabel: '#7a93b8',
+    grid: 'rgba(40,70,120,0.10)',
+    glow: '#4da3ff',
+    textPrimary: '#dcebff',
+  },
+  neon: {
+    branch: { project: '#ff9e4d', subproject: '#ff4d6d', process: '#ffd166', task: '#c77dff' },
+    nodeFill: 'rgba(30,12,28,0.92)',
+    nodeStroke: '#7a4568',
+    label: '#ffe8f0',
+    dimLabel: '#b08ba0',
+    grid: 'rgba(200,90,150,0.10)',
+    glow: '#ff4d6d',
+    textPrimary: '#ffe8f0',
+  },
+}
+
+/** status → 枝干/节点强调色的亮度/色调覆盖。 */
+export const STATUS_COLOR = {
+  todo: null,        // 继承 type 色
+  doing: '#ffffff',  // 提亮（做动效）
+  done: null,        // 变淡由 glow/width 表达
+  blocked: '#ff5d5d',
+  warning: '#ffd166',
+  none: null,
+}
+
+/** 节点尺寸（含折叠按钮区）。 */
+export const BRANCH_STYLE_DASH = {
+  a: [],        // 实线
+  b: [6, 4],    // 虚线
+  c: [2, 5],    // 点线
+  d: [12, 6],   // 长虚线
+}
+
+/**
+ * 计算整树布局。
+ * @param {Array<object>} trees 文档 trees
+ * @param {object} view collapsed: { [id]: true }
+ * @param {number} [scale] 预留（视口缩放由画布 transform 处理，这里始终返回逻辑尺寸）
+ * @returns {{ nodes: Map<string,{x,y,w,h,depth,node,parent}>, width, height }}
+ */
+export function computeLayout(trees, view = {}) {
+  const nodes = new Map()
+  let maxDepth = 0
+  let totalWidth = 0
+
+  // 宽度 = 子树未折叠时的叶子/展开宽度
+  function measure(node) {
+    if (!node?.children?.length || view[node.id]) return 1
+    return node.children.reduce((sum, c) => sum + measure(c), 0)
+  }
+
+  // 后序：先给子节点分区间，再定位自身
+  function place(node, x0, x1, depth, parent) {
+    const w = measure(node)
+    const totalW = Math.max(w, 1)
+    const x = x0 + (x1 - x0) / 2
+    const y = PAD + depth * (NODE_H + V_GAP)
+    nodes.set(node.id, { x, y, w: NODE_W, h: NODE_H, depth, node, parent })
+    maxDepth = Math.max(maxDepth, depth)
+    if (node.children?.length && !view[node.id]) {
+      const step = (x1 - x0) / totalW
+      let cx = x0
+      for (const child of node.children) {
+        const cw = measure(child)
+        const chX0 = cx
+        cx += cw * step
+        place(child, chX0, cx, depth + 1, node)
+      }
+    }
+    return x
+  }
+
+  const roots = Array.isArray(trees) ? trees : []
+  if (roots.length) {
+    totalWidth = roots.reduce((s, t) => s + measure(t), 0)
+    let cursor = 0
+    for (const tree of roots) {
+      const tw = measure(tree)
+      const x0 = PAD + cursor * (NODE_W + H_GAP)
+      cursor += tw + H_GAP / NODE_W
+      place(tree, x0, x0 + tw * NODE_W, 0, null)
+    }
+  }
+  const width = Math.max(PAD * 2, totalWidth * NODE_W + (roots.length - 1) * H_GAP + PAD * 2)
+  const height = PAD * 2 + (maxDepth + 1) * NODE_H + maxDepth * V_GAP
+  return { nodes, width, height }
+}
+
+/**
+ * 父→子枝干的三次贝塞尔路径（SVG/Canvas path 数据）。
+ * 每个子节点一条独立曲线——「每个分项都是分叉点」。
+ */
+export function branchPath(parent, child, tension = 0.55) {
+  const x1 = parent.x
+  const y1 = parent.y + parent.h
+  const x2 = child.x
+  const y2 = child.y
+  const dy = Math.max(V_GAP * tension, 12)
+  // 从父节点底部下滑到子节点顶部，带锚点控制的有机曲线
+  return `M ${round(x1)} ${round(y1)} C ${round(x1)} ${round(y1 + dy)}, ${round(x2)} ${round(y2 - dy)}, ${round(x2)} ${round(y2)}`
+}
+
+/** 解析 path 为画布绘制用的 {moveTo, bezierCurveTo} 命令序列。 */
+export function pathCommands(d) {
+  const nums = d.match(/-?\d+(\.\d+)?/g).map(Number)
+  return { from: [nums[0], nums[1]], c1: [nums[2], nums[3]], c2: [nums[4], nums[5]], to: [nums[6], nums[7]] }
+}
+
+/** type → 枝干样式（theme + 继承）。 */
+export function styleFor(node, theme = 'tech', inheritedType = null, status = null) {
+  const t = THEMES[theme] || THEMES.tech
+  const nodeType = node?.type && TYPES.includes(node.type) ? node.type : (inheritedType ?? 'process')
+  const base = t.branch[nodeType] ?? t.branch.process
+  let color = base
+  const statusColor = STATUS_COLOR[status ?? node?.status] ?? null
+  if (statusColor) color = statusColor
+
+  // branchStyle：粗细/虚实
+  let width = nodeType === 'project' ? 3.5 : nodeType === 'subproject' ? 2.6 : nodeType === 'process' ? 2 : 1.5
+  let dash = BRANCH_STYLE_DASH[node?.branchStyle] ?? null
+  if (node?.branchStyle === 'custom') { width += 0.6 }
+
+  // done 变淡、blocked/warning 加粗
+  if (node?.status === 'done') { color = lighten(base, 0.45); width = Math.max(1, width - 0.5) }
+  if (node?.status === 'blocked' || node?.status === 'warning') width += 0.6
+
+  return { color, width, dash, glow: t.glow, nodeFill: t.nodeFill, nodeStroke: t.nodeStroke, label: t.label, dimLabel: t.dimLabel, grid: t.grid, textPrimary: t.textPrimary }
+}
+
+/** 16 进制 → rgba 变淡/变亮。 */
+export function lighten(hex, amount = 0.3) {
+  const m = hex.replace('#', '')
+  const r = parseInt(m.slice(0, 2), 16)
+  const g = parseInt(m.slice(2, 4), 16)
+  const b = parseInt(m.slice(4, 6), 16)
+  const mix = (c) => Math.round(c + (255 - c) * amount)
+  return `rgb(${mix(r)}, ${mix(g)}, ${mix(b)})`
+}
+
+function round(n) { return Math.round(n * 100) / 100 }
+
+/** 命中测试：返回点击坐标命中的第一个节点（自上而下，后序优先最深层）。 */
+export function hitTest(layout, px, py, padding = 0) {
+  let hit = null
+  for (const [id, n] of layout.nodes) {
+    if (px >= n.x - n.w / 2 - padding && px <= n.x + n.w / 2 + padding &&
+        py >= n.y - n.h / 2 - padding && py <= n.y + n.h / 2 + padding) {
+      if (!hit || n.depth >= hit.node.depth) hit = { id, node: n }
+    }
+  }
+  return hit
+}

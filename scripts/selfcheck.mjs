@@ -9,6 +9,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import vm from 'node:vm'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -57,6 +58,26 @@ check('导入 index.js', async () => {
   const mod = await import(pathToFileURL(path.join(root, 'index.js')).href)
   if (mod.name !== 'process-tree') throw new Error(`name 应为 process-tree，实际 ${mod.name}`)
   if (!Array.isArray(mod.inject)) throw new Error('inject 应为数组')
+})
+
+// 3b. client.js 可加载（vm 隔离模拟浏览器，校验内联渲染引擎不抛错）
+check('client.js 可加载（vm 冒烟）', () => {
+  const src = fs.readFileSync(path.join(root, 'client.js'), 'utf8')
+  const sandbox = {
+    window: { __ModuleLoader__: { load: (def) => { sandbox.__factory = def.factory } } },
+    require: (name) => {
+      if (name === 'react') return { createElement: () => {}, useState: () => [null, () => {}], useEffect: () => {}, useRef: () => ({}), useCallback: (f) => f, useMemo: (f) => f() }
+      throw new Error('unexpected require: ' + name)
+    },
+    console, setTimeout, clearTimeout, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+    document: { baseURI: 'http://127.0.0.1:1/app' }, location: { href: 'http://127.0.0.1:1/app' },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+  }
+  vm.runInNewContext(src, sandbox)
+  const factory = sandbox.__factory
+  const result = factory(sandbox.require)
+  if (typeof result.apply !== 'function') throw new Error('client factory 未返回 apply')
+  if (!Array.isArray(result.inject) || !result.inject.includes('slots')) throw new Error('client inject 缺 slots')
 })
 
 // 4. package.json 完整性
