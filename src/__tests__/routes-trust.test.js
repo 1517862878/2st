@@ -67,8 +67,8 @@ test('trust: connectionAdmissionView 延迟绑定', () => {
 })
 
 // ── routes：webServer handler（最小模拟器）────────────────────────
-function createMockServer() {
-  const routes = createApiRoutes({ dataDir: os.tmpdir() })
+function createMockServer(deps = {}) {
+  const routes = createApiRoutes({ dataDir: os.tmpdir(), ...deps })
   return async function request(method, pathname, body) {
     return new Promise((resolve) => {
       const res = {
@@ -127,6 +127,73 @@ test('routes: files/new 返回空文档', async () => {
   assert.equal(r.status, 200)
   const payload = JSON.parse(r.body)
   assert.equal(payload.doc.trees.length, 0)
+})
+
+// ── files/pick：目录选择 seam ─────────────────────────────────────
+test('routes: files/pick 无 picker -> available:false（降级）', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/pick', {})
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.available, false)
+  assert.equal(payload.path, null)
+})
+
+test('routes: files/pick native picker 选中目录', async () => {
+  const picker = { capability: () => ({ kind: 'native', pick: async () => 'C:/work/docs' }) }
+  const r = await createMockServer({ getDirectoryPicker: () => picker })('POST', '/api/process-tree/files/pick', {})
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.available, true)
+  assert.equal(payload.path, 'C:/work/docs')
+  assert.equal(payload.cancelled, false)
+})
+
+test('routes: files/pick 用户取消 -> cancelled:true', async () => {
+  const picker = { capability: () => ({ kind: 'native', pick: async () => null }) }
+  const r = await createMockServer({ getDirectoryPicker: () => picker })('POST', '/api/process-tree/files/pick', {})
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.available, true)
+  assert.equal(payload.path, null)
+  assert.equal(payload.cancelled, true)
+})
+
+test('routes: files/pick browse 后端 -> available:false（客户端降级）', async () => {
+  const picker = { capability: () => ({ kind: 'browse', list: async () => ({}) }) }
+  const r = await createMockServer({ getDirectoryPicker: () => picker })('POST', '/api/process-tree/files/pick', {})
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.available, false)
+  assert.equal(payload.path, null)
+})
+
+// ── files/list：列目录 .json（只读）──────────────────────────────
+test('routes: files/list 只返回 .json 文件（过滤子目录/非 json）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-list-'))
+  fs.writeFileSync(path.join(dir, 'a.json'), '{}', 'utf8')
+  fs.writeFileSync(path.join(dir, 'b.JSON'), '{}', 'utf8')
+  fs.writeFileSync(path.join(dir, 'c.txt'), 'x', 'utf8')
+  fs.mkdirSync(path.join(dir, 'sub'))
+  fs.writeFileSync(path.join(dir, 'd.json'), '{}', 'utf8')
+
+  const r = await createMockServer()('POST', '/api/process-tree/files/list', { dir })
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  const names = payload.entries.map((e) => e.name)
+  assert.deepEqual(names, ['a.json', 'b.JSON', 'd.json']) // c.txt 与 sub 都不在
+  assert.ok(payload.entries.every((e) => e.path.startsWith(dir)))
+
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('routes: files/list 缺失 dir -> 400', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/list', {})
+  assert.equal(r.status, 400)
+  assert.equal(JSON.parse(r.body).error.code, 'BAD_DIR')
+})
+
+test('routes: files/list 目录不存在 -> 404 DIR_UNREADABLE', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/list', { dir: 'Z:/no-such-pt-dir-xyz' })
+  assert.equal(r.status, 404)
+  assert.equal(JSON.parse(r.body).error.code, 'DIR_UNREADABLE')
 })
 
 test('routes: 节点增删改 (open → add → patch → move → delete → save)', async () => {

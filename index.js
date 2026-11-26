@@ -5,6 +5,8 @@
  * - `inject` 极简（[]）：webServer 走嵌套 ctx.inject 降级（缺服务只只读+日志，不殉爆）
  * - 数据层（src/schema / parse-json / tree-store / persist）+ 路由（src/routes）已接入
  * - trust fence（src/trust）先于路由；connection 服务延迟绑定
+ * - 「打开文件」：files/pick 走 DSH 平台 directoryPicker seam（native 目录框），
+ *   files/list 列目录内 .json；两者都只在有 webServer + directoryPicker 时可用
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -34,7 +36,11 @@ export function apply(ctx, config) {
     const server = scoped.webServer
     // connection 服务延迟绑定：组合可能在插件加载后才发布它
     // rejectionFor 内部直接处理 admit / requestRejection 两代签名
-    const api = createApiRoutes({ dataDir, getConnection: () => ctx.get('connection') })
+    const api = createApiRoutes({
+      dataDir,
+      getConnection: () => ctx.get('connection'),
+      getDirectoryPicker: () => ctx.get('directoryPicker'),
+    })
 
     scoped.effect(
       () => server.register({ kind: 'prefix', path: '/api/process-tree', handler: api }),

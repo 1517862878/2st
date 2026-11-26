@@ -128,6 +128,11 @@ window.__ModuleLoader__.load({
       const [dragging, setDragging] = useState(null) // {id, x, y}
       const [editing, setEditing] = useState(null)   // 双击编辑中节点 id
       const [hoverId, setHoverId] = useState(null)
+      const [pickerOpen, setPickerOpen] = useState(false) // 文件选择浮层
+      const [pickerDir, setPickerDir] = useState('')       // 当前列出的目录
+      const [pickerFiles, setPickerFiles] = useState([])   // 目录内 .json 文件
+      const [pickerBusy, setPickerBusy] = useState(false)
+      const [pathDraft, setPathDraft] = useState('')       // 兜底路径输入
       const storeRef = useRef(null)   // 内存树（编辑状态）
       const regRef = useRef(null)     // { docId, revision }
       const layoutRef = useRef({ nodes: new Map(), width: 0, height: 0 })
@@ -358,6 +363,62 @@ window.__ModuleLoader__.load({
         } catch (err) { notify(`新建失败: ${err.message}`) }
       }, [apiBase])
 
+      // 「打开」流程：1) files/pick 弹系统目录框 → 2) files/list 列 .json → 3) 浮层选文件 → 4) files/open
+      const startOpenFlow = useCallback(async () => {
+        setPickerBusy(true)
+        setPickerOpen(true)
+        setPickerFiles([])
+        setPickerDir('')
+        try {
+          const r = await fetch(apiBase + 'files/pick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+          const data = await r.json()
+          if (!r.ok) {
+            setPickerOpen(false)
+            return notify(`打开失败: ${data.error?.message || '未知错误'}`)
+          }
+          if (data.available === false) {
+            // Host 没有 directory-picker seam（或 browse 后端）：提示用户手动输入路径
+            setPickerOpen(false)
+            return notify('Host 目录选择器不可用，请在下方输入文件完整路径后回车')
+          }
+          if (!data.path) {
+            // 用户取消对话框
+            setPickerOpen(false)
+            return notify('已取消选择')
+          }
+          // 已有目录 → 列出该目录 .json
+          setPickerDir(data.path)
+          const listR = await fetch(apiBase + 'files/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir: data.path }) })
+          const listData = await listR.json()
+          if (!listR.ok) {
+            setPickerOpen(false)
+            return notify(`读取目录失败: ${listData.error?.message || '未知错误'}`)
+          }
+          setPickerFiles(listData.entries || [])
+          if (!listData.entries?.length) notify('该目录下没有 .json 文件，可关闭浮层后手动输入路径')
+        } catch (err) {
+          setPickerOpen(false)
+          notify(`打开失败: ${err.message}`)
+        } finally {
+          setPickerBusy(false)
+        }
+      }, [apiBase, notify])
+
+      // 浮层里点一个 .json → 直接打开
+      const openPickedFile = useCallback(async (filePath) => {
+        setPickerOpen(false)
+        await openFile(filePath)
+      }, [openFile])
+
+      // 兜底：手动输入路径直接打开（Enter 提交）
+      const submitPathDraft = useCallback(async (e) => {
+        if (e.key !== 'Enter') return
+        const draft = pathDraft.trim()
+        if (!draft) return
+        setPathDraft('')
+        await openFile(draft)
+      }, [pathDraft, openFile])
+
       const saveFile = useCallback(async () => {
         if (!storeRef.current || !docId) return notify('没有可保存的文档')
         try {
@@ -468,7 +529,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: { padding: '8px', fontFamily: 'var(--dsw-alias-font-family, system-ui)', color: 'var(--dsw-alias-text-secondary, #888)' } },
         // 工具栏
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
-          h('button', { onClick: () => notify('M1: 文件选择等待 Host 目录选择器'), style: btn }, '打开…'),
+          h('button', { onClick: startOpenFlow, style: btn }, '打开…'),
           h('button', { onClick: newFile, style: btn }, '新建'),
           h('button', { onClick: saveFile, style: { ...btn, background: readOnly ? '#444' : '#1c5f9e' }, disabled: readOnly }, '保存'),
           h('button', { onClick: undo, style: btn, disabled: !undoable }, '撤销'),
@@ -488,6 +549,31 @@ window.__ModuleLoader__.load({
             onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseLeave: () => setHoverId(null), onDoubleClick: onCanvasDoubleClick }),
           h('canvas', { ref: animRef, 'data-layer': 'anim', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' } }),
         ),
+        // 文件选择浮层（打开流程）
+        pickerOpen && h('div', { style: { position: 'fixed', inset: 0, background: 'rgba(4,8,16,0.55)', zIndex: 9998, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          onClick: (e) => { if (e.target === e.currentTarget) setPickerOpen(false) } },
+          h('div', { style: { width: 520, maxWidth: '90vw', maxHeight: '70vh', display: 'flex', flexDirection: 'column', background: '#0f1d33', border: '1px solid #2c4a6e', borderRadius: 12, boxShadow: '0 12px 40px rgba(0,0,0,0.5)', color: '#dcebff', overflow: 'hidden' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid #2c4a6e' } },
+              h('span', { style: { fontSize: 13, fontWeight: 600, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, pickerDir || '选择工作目录'),
+              pickerBusy && h('span', { style: { fontSize: 12, color: '#7aa2ff' } }, '…'),
+              h('button', { onClick: () => setPickerOpen(false), style: { ...btn, padding: '2px 8px' } }, '×')),
+            h('div', { style: { flex: 1, overflowY: 'auto', padding: 8, minHeight: 120 } },
+              pickerBusy
+                ? h('div', { style: { padding: 20, textAlign: 'center', color: '#7a93b8', fontSize: 13 } }, '正在打开系统目录选择器…')
+                : pickerFiles.length === 0
+                  ? h('div', { style: { padding: 20, textAlign: 'center', color: '#7a93b8', fontSize: 13 } }, '该目录下暂无 .json 文件')
+                  : pickerFiles.map((f) => h('div', {
+                      key: f.path,
+                      style: { padding: '8px 10px', margin: '2px 0', borderRadius: 6, cursor: 'pointer', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 },
+                      onMouseEnter: (e) => { e.currentTarget.style.background = 'rgba(40,80,140,0.35)' },
+                      onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent' },
+                      onClick: () => openPickedFile(f.path),
+                    },
+                      h('span', { style: { color: '#67e8f9' } }, '📄'),
+                      h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.name),
+                      h('span', { style: { fontSize: 11, color: '#7a93b8', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.path)))),
+            h('div', { style: { padding: '10px 14px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#7a93b8' } },
+              '选择目录后列出其中的 .json 文件；点击即打开（编辑后「保存」回写原文件）。'))),
         // 双击编辑浮层
         editing && h('div', { style: { marginTop: 6 } },
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
@@ -515,9 +601,14 @@ window.__ModuleLoader__.load({
         ),
         // toast
         toast && h('div', { style: { position: 'fixed', bottom: 24, right: 24, background: '#16283f', color: '#dcebff', padding: '8px 14px', borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.4)', fontSize: 13, zIndex: 9999 } }, toast),
-        h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)', display: 'flex', gap: 12 } },
+        // 底部状态行 + 路径输入兜底
+        h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', {}, '双击节点改名 ｜ 单击选中 ｜ 折叠按钮收起 ｜ 保存回写主文件'),
-          path && h('span', { style: { marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 } }, path),
+          h('input', {
+            value: pathDraft, placeholder: '直接输入 JSON 文件完整路径后回车打开', style: { ...input, flex: '1 1 200px', minWidth: 200, fontSize: 12, marginLeft: 'auto' },
+            onChange: (e) => setPathDraft(e.target.value), onKeyDown: submitPathDraft,
+          }),
+          path && h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260, fontSize: 12 } }, path),
         ),
       )
     }

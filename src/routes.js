@@ -5,6 +5,8 @@
  *   GET  /health                      存活探针
  *   POST /files/open     {path}       打开文档 → {doc, revision, readOnly}
  *   POST /files/new      {}           新建空文档 → {doc, revision}
+ *   POST /files/pick     {}           弹系统目录选择框 → {path|null, cancelled, available}
+ *   POST /files/list     {dir}        列目录内 *.json 文件（只读）→ {dir, entries[]}
  *   PUT  /docs/:docId    {tree, expectedRevision}   显式保存（全量；含格式还原 + 冲突）
  *   POST /nodes          {parentId, index, node}    新增节点
  *   PATCH /nodes/:id     {patch}                    节点级字段修改
@@ -14,6 +16,8 @@
  * host 挂载（index.js）：server.register({kind:'prefix', path:'/api/process-tree', handler})
  * 先过 trust fence，再分派；所有响应 application/json。
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { TreeStore } from './tree-store.js'
 import {
   Persister, DocumentRegistry, FileConflictError, MAX_DOC_BYTES,
@@ -34,9 +38,10 @@ function sendError(res, status, code, message, details) {
 
 /**
  * 创建路由 handler。
- * @param {object} deps - { dataDir, openDoc } 等宿主提供的依赖
+ * @param {object} deps - { dataDir, openDoc, getDirectoryPicker } 等宿主提供的依赖。
+ *   getDirectoryPicker: () => ctx.directoryPicker 服务（DSH 平台 seam；缺失时 files/pick 返回不可用）
  */
-export function createApiRoutes({ dataDir, getConnection } = {}) {
+export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } = {}) {
   const registry = new DocumentRegistry()
   const session = new Map() // docId -> { store, persister, path }
 
@@ -106,6 +111,72 @@ export function createApiRoutes({ dataDir, getConnection } = {}) {
     sendJson(res, 200, { docId, doc, revision: 1, readOnly: false })
   }
 
+  /**
+   * 弹系统目录选择框（依赖 DSH 平台 directory-picker seam）。
+   * - native seam：调 pick() 打开 OS 文件夹对话框 → { path | null（取消） }
+   * - seam 缺失：{ available:false }，客户端降级为路径输入框
+   */
+  async function handleFilePick(req, res) {
+    const getPicker = getDirectoryPicker
+    const picker = typeof getPicker === 'function' ? getPicker() : undefined
+    if (!picker || typeof picker.capability !== 'function') {
+      return sendJson(res, 200, { available: false, path: null, cancelled: false })
+    }
+    let capability
+    try {
+      capability = picker.capability()
+    } catch {
+      return sendJson(res, 200, { available: false, path: null, cancelled: false })
+    }
+    // 只支持能弹对话框的 native 后端；browse 后端无 pick()，交由客户端列目录
+    if (capability?.kind !== 'native' || typeof capability.pick !== 'function') {
+      return sendJson(res, 200, { available: false, path: null, cancelled: false })
+    }
+    try {
+      const controller = new AbortController()
+      // 防挂起：对话框最长等待 30s（用户取消会更快返回 null）
+      const timer = setTimeout(() => controller.abort(), 30_000)
+      timer.unref?.()
+      const picked = await capability.pick(controller.signal)
+      clearTimeout(timer)
+      if (typeof picked !== 'string' || picked === '') {
+        return sendJson(res, 200, { available: true, path: null, cancelled: true })
+      }
+      return sendJson(res, 200, { available: true, path: picked, cancelled: false })
+    } catch (err) {
+      return sendError(res, 500, 'PICK_FAILED', `目录选择失败: ${err.message}`)
+    }
+  }
+
+  /**
+   * 列出目录下 *.json 文件（只读，不递归）。
+   * 客户端在「打开」流程里：选目录 → 这里拿文件列表 → 用户点一个 → files/open。
+   * 安全：只读目录列表 + 只返回 .json 文件；不进入子目录、不跟随符号链接。
+   */
+  function handleFileList(req, res, body) {
+    const dir = body?.dir
+    if (typeof dir !== 'string' || !dir) {
+      return sendError(res, 400, 'BAD_DIR', 'dir 必须是非空字符串')
+    }
+    let target
+    try {
+      target = path.resolve(dir)
+    } catch {
+      return sendError(res, 400, 'BAD_DIR', '目录路径无效')
+    }
+    let entries
+    try {
+      entries = fs.readdirSync(target, { withFileTypes: true })
+    } catch (err) {
+      return sendError(res, 404, 'DIR_UNREADABLE', `目录不可读: ${err.message}`, { path: target })
+    }
+    const files = entries
+      .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.json'))
+      .map((e) => ({ name: e.name, path: path.join(target, e.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+    sendJson(res, 200, { dir: target, entries: files })
+  }
+
   async function handleSave(req, res, body, entry) {
     if (entry.readOnly) {
       return sendError(res, 403, 'READ_ONLY', '该文档为只读（另一会话已打开）')
@@ -154,6 +225,12 @@ export function createApiRoutes({ dataDir, getConnection } = {}) {
     }
     if (routePath === '/files/new' && method === 'POST') {
       return handleFileNew(req, res)
+    }
+    if (routePath === '/files/pick' && method === 'POST') {
+      return handleFilePick(req, res)
+    }
+    if (routePath === '/files/list' && method === 'POST') {
+      return handleFileList(req, res, body)
     }
 
     // /docs/:docId (PUT=save)
