@@ -1,0 +1,19 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.tgz
+
+# 本地数据（autosave / 视图陪跑文件）—— 防止用户数据进仓库
+.autosave.json
+.view.json
+*.tmp
+*.bak
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地演示数据（示例树的 demo 文件可放 docs/examples 手动跟踪）
+*.demo.json

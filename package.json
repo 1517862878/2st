@@ -1,0 +1,48 @@
+{
+  "name": "dsh-process-tree",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "进程树浏览器 — 读取结构文件（JSON/Markdown），把「项目 → 分项 → 进程」渲染成科技风枝干树，支持完整编辑与持久化。跑在 DeepSeek Harness 设置页的插件面板。",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "dist",
+    "locale",
+    "docs",
+    "icon.svg",
+    "cordis.patch.yml",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "process-tree",
+    "tree-view"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  },
+  "license": "MIT",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.2"
+  }
+}
