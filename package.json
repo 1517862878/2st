@@ -31,6 +31,11 @@
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },
+  "scripts": {
+    "test": "node --test --test-isolation=none src/__tests__/",
+    "selfcheck": "node scripts/selfcheck.mjs",
+    "syntax": "node --check index.js && for f in src/*.js; do node --check \"$f\" || exit 1; done && echo 'syntax OK'"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

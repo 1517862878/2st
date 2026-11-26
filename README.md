@@ -1,0 +1,129 @@
+# dsh-process-tree · 进程树浏览器
+
+把结构文件（JSON / Markdown）里的「项目 → 分项 → 进程」渲染成**科技风枝干树**的 DeepSeek Harness 插件。支持完整编辑（增删改/拖拽/折叠/撤销）与持久化（原子写 + autosave + 冲突检测），运行在 DSH 设置页面板。
+
+> 状态：**M1 骨架 + 服务层完成**（槽位验证、数据层、Host API、trust fence 已就绪）；Canvas 渲染与编辑交互进行中。
+
+## 安在 DSH 上
+
+**开发者本机（link 方式，与 `dsh-our-free-model` 同款）**
+```bash
+git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-tree"
+```
+在 `C:\Users\maodan\.dsh\profiles\desktop\package.json`：
+```jsonc
+// dependencies
+"dsh-process-tree": "link:E:/DeepSeek 插件/dsh-process-tree",
+// dsh.profile.bundles
+"dsh-process-tree",
+```
+重启 DSH → 设置页出现「进程树浏览器」面板。
+
+**普通用户**：`pnpm add github:1517862878/2st`（开发中，发布后补 tgz 直链）。
+
+## 数据文件格式（JSON 主格式）
+
+```jsonc
+{
+  "formatVersion": 1,               // minor=兼容新增; major=破坏
+  "meta": { "title": "上线发布会" },
+  "trees": [{
+    "id": "root",                   // 导入时生成、此后永不变
+    "type": "project",              // project | subproject | process | task
+    "label": "上线发布会",
+    "status": "doing",              // todo|doing|done|blocked|warning|none
+    "progress": 40,                 // 0-100 整数
+    "children": [
+      { "id": "…", "type": "subproject", "label": "物料准备", "children": [] },
+      { "id": "…", "type": "process", "label": "邀请函文案", "children": [
+        { "id": "…", "type": "task", "label": "写初稿" }
+      ] }
+    ]
+  }]
+}
+```
+
+**规则**：
+- **每个分项都是分叉点**：`children` 里的每个子节点都从父节点引出一条独立枝干
+- **type 层级矩阵（拖拽落点先校验）**：`project→{subproject,process,task}`；`subproject→{subproject,process,task}`；`process→{process,task}`；`task→{}`（叶子）
+- 未知字段/字段值：加载时**保留透传**，不丢数据
+- 换行/缩进：加载时探测 `CRLF/LF` 与缩进风格，保存时**原样还原**（回写不产生整文件 diff）
+
+## 编辑与持久化
+
+| 能力 | 实现 |
+|---|---|
+| 增删改/拖拽/折叠 | 节点级 patch 事务 + 命令模式撤销栈（上限 100 步） |
+| 删除 | 软删除进回收站（独立于撤销栈），显式清空才物理删除 |
+| 保存 | **显式保存**才写主文件（原子写：tmp→fsync→rename→.bak）；5s autosave 只写陪跑 `.autosave.json` |
+| 冲突检测 | 多会话=乐观锁 revision（409+最新值）；外部编辑器=mtime+sha256（409）；崩溃=.autosave 恢复 |
+| 视图状态 | collapsed/枝干样式/布局只进 session+autosave（`.view.json`），**不污染主文件** |
+
+## Host API（`/api/process-tree/*`）
+
+```
+GET  /health                         存活探针
+POST /files/open  {path}             → {docId, doc, revision, readOnly}
+POST /files/new   {}                 → {docId, doc, revision}
+PUT  /docs/:docId {tree?, expectedRevision}   显式保存（校验+冲突）
+POST /nodes       {parentId, index, node}    新增（服务端生成 id）
+PATCH /nodes/:id  {patch}            label/status/progress/branchStyle...
+DELETE /nodes/:id {soft:true}        软删除
+POST /nodes/:id/move {parentId, index}      重挂接/排序
+```
+错误契约统一 `{error:{code,message,details}}`；`400` 校验(含路径定位)、`404`、`409`(携最新 revision)、`503` webServer 降级只读。
+
+**安全**：trust fence（同源 + 非 loopback 拒绝 + Origin/Referer 匹配，复刻 `dsh-our-free-model` 机制）对每个请求生效；路径后期加黑名单禁写 `.dsh` 与插件目录。
+
+## 架构
+
+```
+DSH Web UI (settings.section)
+   │  fetch /api/process-tree/*
+   ▼
+Host 半身 index.js ── src/routes.js（路由+fence）
+   ├─ src/schema.js       formatVersion + type 矩阵 + 校验（未知字段透传）
+   ├─ src/parse-json.js   JSON 解析 + CRLF/缩进探测还原
+   ├─ src/tree-store.js   内存树 + 命令栈(undo/redo) + 回收站 + 事务
+   └─ src/persist.js      原子写 + autosave + revision/mtime 冲突 + 写队列
+```
+
+## 保持最新状态
+
+`link:` 方式安装意味着 **profile 里没有副本，运行时直接读 `E:\DeepSeek 插件\dsh-process-tree` 目录**——所以只要源码更新到位，插件就是新的：
+
+| 改动 | 生效方式 |
+|---|---|
+| 源码/数据层（`src/*.js`、`index.js`） | 已生效（Host 半身每次会话实时加载最新文件；改完无需任何操作） |
+| 浏览器半身（`client.js`） | **刷新 DSH Web 页面**（或重开会话）后生效 |
+| `package.json` / `cordis.patch.yml` 结构变更 | 重启 DSH 生效（bundle 装配在启动时解析） |
+
+**开发时保持最新的标准流程**：
+```bash
+git pull                        # 拉到最新源码（远端/本机）
+node scripts/selfcheck.mjs      # 自检：语法 + 60 项单测 + 入口可导入，全绿即最新可用
+# 浏览器半身改动 → 刷新页面；结构改动 → 重启 DSH
+```
+
+> 若从别的机器 `git pull` 到同一目录，直接生效；**改完代码记得 commit + push**（改完不推，别的机器拉不到）。
+
+## 测试
+
+```bash
+node --test --test-isolation=none src/__tests__/   # 单元测试（当前 60 项全绿）
+npm test                                           # 同上（package.json scripts）
+node scripts/selfcheck.mjs                         # 一键自检：语法+测试+入口
+```
+
+覆盖：schema 校验/层级矩阵/未知字段透传、CRLF 探测还原、命令栈撤销重做、回收站、事务、原子写、冲突检测、文档注册表、trust fence、API 路由。
+
+## 里程碑
+
+- [x] **M1 骨架+服务层**：槽位验证、数据层、Host API、trust fence（进度 60%）
+- [ ] **M1 Canvas 渲染**：双 canvas 科技风枝干树 + 折叠 + 交互 + 工具栏 + 视图层隔离
+- [ ] **M2**：5 万节点渲染优化（分层 canvas/增量布局/区间树 hit-test）
+- [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、GitHub 发布
+
+## License
+
+MIT（见 [LICENSE](LICENSE)）。
