@@ -129,6 +129,27 @@ test('routes: files/new 返回空文档', async () => {
   assert.equal(payload.doc.trees.length, 0)
 })
 
+// ── /trees：新增顶层根 ───────────────────────────────────────────
+test('routes: /trees 空文档建根并返回 doc+栈状态', async () => {
+  const req = await createMockServer()
+  const created = await req('POST', '/api/process-tree/files/new', {})
+  const { docId } = JSON.parse(created.body)
+
+  const r = await req('POST', '/api/process-tree/trees', { tree: { label: '项目A' } })
+  assert.equal(r.status, 200)
+  const body = JSON.parse(r.body)
+  assert.equal(body.ok, true)
+  assert.ok(body.doc, '应返回最新 doc')
+  assert.equal(body.doc.trees.length, 1)
+  assert.equal(body.doc.trees[0].label, '项目A')
+  assert.equal(body.doc.trees[0].type, 'project')
+  assert.equal(body.undoable, true)
+
+  // undo 移除根
+  const undo = await req('POST', `/api/process-tree/docs/${docId}/undo`, {})
+  assert.equal(JSON.parse(undo.body).doc.trees.length, 0)
+})
+
 // ── files/pick：目录选择 seam ─────────────────────────────────────
 test('routes: files/pick 无 picker -> available:false（降级）', async () => {
   const r = await createMockServer()('POST', '/api/process-tree/files/pick', {})

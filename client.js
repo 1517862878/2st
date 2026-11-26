@@ -137,6 +137,7 @@ window.__ModuleLoader__.load({
       const [pickerFiles, setPickerFiles] = useState([])   // 目录内 .json 文件
       const [pickerBusy, setPickerBusy] = useState(false)
       const [pathDraft, setPathDraft] = useState('')       // 兜底路径输入
+      const [helpOpen, setHelpOpen] = useState(false)     // 操作指南浮层
       const storeRef = useRef(null)   // 内存树（编辑状态）
       const regRef = useRef(null)     // { docId, revision }
       const layoutRef = useRef({ nodes: new Map(), width: 0, height: 0 })
@@ -337,6 +338,17 @@ window.__ModuleLoader__.load({
           .catch(() => setConn('Host 未响应'))
       }, [apiBase])
 
+      // 首次进入自动弹出操作指南（v2.0 面向大众；sessionStorage 记已看）
+      useEffect(() => {
+        try {
+          const key = 'pt-help-seen-v2'
+          if (!sessionStorage.getItem(key)) {
+            sessionStorage.setItem(key, '1')
+            setHelpOpen(true)
+          }
+        } catch { /* 隐私模式等异常环境静默跳过 */ }
+      }, [])
+
       // 打开文件（用户通过文件选择器）
       const openFile = useCallback(async (filePath) => {
         try {
@@ -494,6 +506,41 @@ window.__ModuleLoader__.load({
           } else notify(`添加失败: ${data.error?.message || ''}`)
         } catch (err) { notify(`添加失败: ${err.message}`) }
       }, [apiBase, readOnly, view])
+
+      // 添加根树（空文档建第一个 project 根）
+      const addRoot = useCallback(async () => {
+        const s = storeRef.current
+        if (!s || readOnly) return notify('只读或未打开')
+        try {
+          const r = await fetch(apiBase + 'trees', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ tree: { type: 'project', label: '新项目' } }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            storeRef.current.doc = data.doc
+            dirtyRef.current = true
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
+            notify('已添加项目根（未保存）')
+          } else notify(`添加失败: ${data.error?.message || ''}`)
+        } catch (err) { notify(`添加失败: ${err.message}`) }
+      }, [apiBase, readOnly, view])
+
+      // 「添加」按钮：有根 → 给选中的节点加子（无选中给首个根）；无根 → 新建根
+      const addNodeClick = useCallback(() => {
+        const s = storeRef.current
+        const hasTree = s?.doc?.trees?.length > 0
+        if (!s) return notify('请先新建或打开文档')
+        if (!hasTree) return addRoot()
+        // 选中节点存在 → 加为其子节点；否则挂首个根
+        const target = selected && findNode(s.doc, selected) ? selected : s.doc.trees[0]?.id
+        if (target) addNode(target)
+        else addRoot()
+      }, [selected, addNode, addRoot])
 
       // 双击改名：走 Host PATCH（进命令栈，可撤销）
       const renameNode = useCallback(async (id, label) => {
@@ -733,6 +780,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
           h('button', { onClick: startOpenFlow, style: btn }, '打开…'),
           h('button', { onClick: newFile, style: btn }, '新建'),
+          h('button', { onClick: addNodeClick, style: { ...btn, background: '#1c5f9e', borderColor: '#2e7cc0' }, disabled: readOnly }, '添加'),
           h('button', { onClick: saveFile, style: { ...btn, background: readOnly ? '#444' : '#1c5f9e' }, disabled: readOnly }, '保存'),
           h('button', { onClick: undo, style: btn, disabled: !undoable }, '撤销'),
           h('button', { onClick: redo, style: btn, disabled: !redoable }, '重做'),
@@ -742,6 +790,7 @@ window.__ModuleLoader__.load({
           h('select', { value: theme, onChange: e => setTheme(e.target.value), style: btn },
             h('option', { value: 'tech' }, '科技风'),
             h('option', { value: 'neon' }, '霓虹')),
+          h('button', { onClick: () => setHelpOpen(true), style: { ...btn, background: '#233', borderColor: '#355' } }, '帮助'),
           h('span', { style: { fontSize: 12, marginLeft: 'auto' } },
             `状态: ${conn} ｜ 节点: ${nodeCount}${dirty ? ' ｜ ●未保存' : ''}`),
         ),
@@ -803,11 +852,40 @@ window.__ModuleLoader__.load({
             }, '完成'),
           ),
         ),
-        // 快捷键：Delete 删除选中节点（软删，进命令栈可撤销）
+        // 操作指南浮层（面向大众，帮助按钮/自动引导）
+        helpOpen && h('div', { style: { position: 'fixed', inset: 0, background: 'rgba(4,8,16,0.6)', zIndex: 9998, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          onClick: (e) => { if (e.target === e.currentTarget) setHelpOpen(false) } },
+          h('div', { style: { width: 640, maxWidth: '92vw', maxHeight: '82vh', display: 'flex', flexDirection: 'column', background: '#0f1d33', border: '1px solid #2c4a6e', borderRadius: 12, boxShadow: '0 16px 48px rgba(0,0,0,0.6)', color: '#dcebff', overflow: 'hidden' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #2c4a6e' } },
+              h('span', { style: { fontSize: 15, fontWeight: 700, flex: 1 } }, '项目书 · 快速上手'),
+              h('button', { onClick: () => setHelpOpen(false), style: { ...btn, padding: '2px 8px' } }, '×')),
+            h('div', { style: { flex: 1, overflowY: 'auto', padding: '14px 18px', fontSize: 13, lineHeight: 1.7 } },
+              h('p', { style: { margin: '0 0 10px', color: '#7aa2ff' } }, '把「项目 → 分项 → 进程」画成发光枝干树，像看思维导图一样管理你的项目计划。'),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '① 开始'), ' — 点「新建」建空白项目书；或点「打开…」选一个已有的 .json 结构文件'),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '② 添加'), ' — 选中节点后点「添加」给它加子节点；空白文档点「添加」自动创建「项目」根'),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '③ 改名'), ' — 双击任意节点直接输入新名称，回车完成'),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '④ 拖拽'), ' — 按住节点拖到另一个节点：中间=挂为子节点（绿色框），上/下=排在它前/后（蓝色线）'),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '⑤ 删除'), ' — 选中后点红色「删除」按钮（可撤销）'),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '⑥ 撤销/保存'), ' — 工具栏「撤销/重做」随时后悔；「保存」写回原文件（换行缩进原样保留）'),
+              h('p', { style: { margin: '10px 0 4px', color: '#7a93b8' } }, '状态颜色：', h('span', { style: { color: '#ffffff' } }, '●进行中'), ' ', h('span', { style: { color: '#ff5d5d' } }, '●受阻'), ' ', h('span', { style: { color: '#ffd166' } }, '●预警'), ' — 节点上的彩色圆点。'),
+              h('p', { style: { margin: '8px 0 4px', color: '#7a93b8' } }, '数据格式（JSON）：'),
+              h('pre', { style: { background: '#0a1424', border: '1px solid #1c3554', borderRadius: 8, padding: '10px 12px', fontSize: 12, overflowX: 'auto', margin: '4px 0 0', color: '#9fc3e8' } },
+                JSON.stringify({ formatVersion: 1, meta: { title: '上线发布会' }, trees: [{ id: 'root', type: 'project', label: '上线发布会', children: [{ id: 'a', type: 'subproject', label: '物料准备' }] }] }, null, 2)),
+            ),
+            h('div', { style: { padding: '10px 16px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#7a93b8' } },
+              '提示：所有编辑先落在内存，点「保存」才写盘；意外关闭可从 .autosave.json 恢复。'),
+          ),
+        ),
+        // 删除按钮行
         h('div', { style: { marginTop: 6, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)' } },
           selected && !editing
             ? h('button', { onClick: () => deleteNode(selected), style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, `删除「${findNode(doc, selected)?.label || ''}」`)
             : null),
+        // 空文档引导（画布下方提示）
+        doc && doc.trees?.length === 0 && !editing && h('div', { style: { marginTop: 8, padding: '12px 16px', textAlign: 'center', color: '#7a93b8', fontSize: 13, border: '1px dashed #2c4a6e', borderRadius: 8 } },
+          h('div', {}, '空项目书 — 点「添加」创建第一个项目，或点「打开…」选择已有文件'),
+          h('button', { onClick: addNodeClick, style: { ...btn, marginTop: 8, background: '#1c5f9e' } }, '＋ 创建项目根'),
+        ),
         // toast
         toast && h('div', { style: { position: 'fixed', bottom: 24, right: 24, background: '#16283f', color: '#dcebff', padding: '8px 14px', borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.4)', fontSize: 13, zIndex: 9999 } }, toast),
         // 底部状态行 + 路径输入兜底

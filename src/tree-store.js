@@ -146,6 +146,34 @@ export class TreeStore {
 
   // ── 新增节点 ──
 
+  /** 新增顶层根树（project）。空文档建根用；入命令栈可撤销。 */
+  addTree(treeData, index) {
+    const tree = cloneNode(treeData ?? {})
+    if (!tree.id) tree.id = makeId()
+    if (this._byId.has(tree.id)) throw new Error(`addTree: id ${tree.id} 已存在`)
+    // 根节点强制 project（传错 type 也自动纠正，面向大众宽容处理）
+    tree.type = 'project'
+    if (!Array.isArray(tree.children)) tree.children = []
+    if (!tree.label) tree.label = '新项目'
+    const at = index == null ? this.doc.trees.length : index
+
+    const cmd = {
+      name: 'addTree',
+      forward: () => {
+        this.doc.trees.splice(at, 0, tree)
+        addSubtree(this, tree, null)
+      },
+      backward: () => {
+        const i = this.doc.trees.findIndex((t) => t.id === tree.id)
+        if (i >= 0) this.doc.trees.splice(i, 1)
+        dropSubtree(this, tree)
+      },
+    }
+    cmd.forward()
+    this._push(cmd)
+    return tree.id
+  }
+
   addNode(parentId, nodeData, index) {
     const parent = this._byId.get(parentId)
     if (!parent) throw new Error(`addNode: 父节点 ${parentId} 不存在`)

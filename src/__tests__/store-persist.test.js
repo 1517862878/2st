@@ -40,6 +40,36 @@ test('addNode: 未知父节点抛错 / 重复 id 抛错', () => {
   assert.throws(() => s.addNode('root', { id: 's1', type: 'task', label: 'x' }), /已存在/)
 })
 
+// ── addTree：新增顶层根 ──────────────────────────────────────────
+test('addTree: 空文档建根（project）并进命令栈', () => {
+  const s = new TreeStore(newDocument())
+  assert.equal(s.doc.trees.length, 0)
+  const id = s.addTree({ label: '项目A' })
+  assert.equal(s.doc.trees.length, 1)
+  assert.equal(s.doc.trees[0].type, 'project') // 强制 project
+  assert.equal(s.doc.trees[0].label, '项目A')
+  assert.equal(s.getNode(id).label, '项目A')
+  assert.equal(s.getParent(id), null) // 顶层无父
+
+  // undo 移除根、redo 恢复
+  assert.equal(s.undo(), true)
+  assert.equal(s.doc.trees.length, 0)
+  assert.equal(s.redo(), true)
+  assert.equal(s.doc.trees.length, 1)
+  assert.equal(s.doc.trees[0].id, id)
+})
+
+test('addTree: 强制 project 类型 / 默认标签 / 指定 index', () => {
+  const s = new TreeStore(newDocument())
+  const id1 = s.addTree({ label: '根1' })
+  const id2 = s.addTree({ type: 'task', label: '乱写' }, 0) // 乱写 type 被强制 project 且插到最前
+  assert.equal(s.doc.trees[0].id, id2)
+  assert.equal(s.doc.trees[0].type, 'project')
+  assert.equal(s.doc.trees[1].id, id1)
+  assert.equal(s.addTree({}), s.doc.trees[s.doc.trees.length - 1].id) // 无 label 用默认
+  assert.equal(s.doc.trees[s.doc.trees.length - 1].label, '新项目')
+})
+
 // ── undo / redo ─────────────────────────────────────────────────
 test('undo/redo: add 往返', () => {
   const s = new TreeStore(fixtureDoc())

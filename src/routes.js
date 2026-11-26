@@ -10,6 +10,7 @@
  *   PUT  /docs/:docId    {tree, expectedRevision}   显式保存（全量；含格式还原 + 冲突）
  *   POST /docs/:docId/undo   {}       撤销（Host 命令栈）→ {ok, doc, undoable, redoable}
  *   POST /docs/:docId/redo   {}       重做（Host 命令栈）→ {ok, doc, undoable, redoable}
+ *   POST /trees             {tree, index?}   新增顶层根树 → {ok, result, doc, undoable, redoable}
  *   POST /nodes          {parentId, index, node}    新增节点
  *   PATCH /nodes/:id     {patch}                    节点级字段修改
  *   DELETE /nodes/:id    {soft:true}                软删除进回收站
@@ -279,6 +280,13 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
       const entry = docContext(req, { docId: redoMatch[1] }, res)
       if (!entry) return true
       return handleUndoRedo(entry, 'redo', res)
+    }
+
+    // /trees (POST) —— 新增顶层根树（空文档建根）
+    if (routePath === '/trees' && method === 'POST') {
+      const entry = [...session.values()][0]
+      if (!entry) return sendError(res, 404, 'NO_DOC', '没有已打开的文档')
+      return mutateStore(entry, 'addTree', [body?.tree ?? {}, body?.index], res)
     }
 
     // /nodes (POST)

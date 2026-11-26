@@ -2,7 +2,7 @@
 
 把结构文件（JSON）里的「项目 → 分项 → 进程」渲染成**科技风枝干树**的 DeepSeek Harness 插件。支持完整编辑（增删改/拖拽/折叠/撤销）与持久化（原子写 + autosave + 冲突检测），运行在 DSH 设置页面板。
 
-> 状态：**v1.0 已发布**（M1 全量：数据层 + Host API + trust fence + 双 canvas 渲染 + 打开/新建/保存/撤销/重做/缩放/主题；「打开文件」真实路径已接入）。
+> 状态：**v2.0 已发布**（M1 全量 + 大众化增强：添加/删除/帮助指南、空文档建根引导、首次自动弹出操作指南）。
 
 ## 安在 DSH 上
 
@@ -23,12 +23,14 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 
 ## 使用
 
-- **打开**：点「打开…」→ 系统目录选择器选目录 → 点列表里的 `.json` 文件；或直接在底部输入框粘贴文件完整路径后回车
+- **开始**：点「新建」建空白项目书；或点「打开…」→ 系统目录选择器选目录 → 点列表里的 `.json` 文件（也可在底部输入框粘贴完整路径回车）
+- **添加**：点「添加」——空白文档自动创建「项目」根；有节点时给**选中的节点**加子节点（无选中加为首个根的子节点）
 - **编辑**：
   - 双击节点改名（走 Host 命令栈，可撤销）
   - 单击选中 →「删除」按钮软删（进回收站，可撤销）
   - **拖拽**：按住节点拖动，落点实时判定并高亮——**绿色框**=挂为子节点、**蓝色线**=排序到其前/后；松手执行移动（类型矩阵与防环由 Host 权威校验，非法落点不执行）
   - 折叠按钮收起/展开
+- **帮助**：「帮助」按钮或首次进入自动弹出**快速上手指南**（分步图文 + JSON 格式示例）
 - **撤销/重做**：工具栏按钮，**Host 命令栈是权威**（增/删/改名/移动全部可撤销，上限 100 步）
 - **保存**：显式点「保存」才写回**原文件**（原子写 + `.bak`；换行/缩进原样还原）
 
@@ -81,6 +83,7 @@ POST /files/list  {dir}              只读列目录内 *.json → {dir, entries
 PUT  /docs/:docId {tree?, expectedRevision}   显式保存（校验+冲突）
 POST /docs/:docId/undo {}             撤销（Host 命令栈）→ {ok, doc, undoable, redoable}
 POST /docs/:docId/redo {}             重做（Host 命令栈）→ {ok, doc, undoable, redoable}
+POST /trees       {tree, index?}      新增顶层根树（空文档建根）→ {ok, result, doc, ...}
 POST /nodes       {parentId, index, node}    新增（服务端生成 id）
 PATCH /nodes/:id  {patch}            label/status/progress/branchStyle...
 DELETE /nodes/:id {soft:true}        软删除
@@ -125,7 +128,7 @@ node scripts/selfcheck.mjs      # 自检：语法 + 60 项单测 + 入口可导�
 ## 测试
 
 ```bash
-node --test --test-isolation=none src/__tests__/layout.test.js src/__tests__/schema.test.js src/__tests__/routes-trust.test.js src/__tests__/store-persist.test.js   # 单元测试（当前 84 项全绿；勿用目录导入）
+node --test --test-isolation=none src/__tests__/layout.test.js src/__tests__/schema.test.js src/__tests__/routes-trust.test.js src/__tests__/store-persist.test.js   # 单元测试（当前 87 项全绿；勿用目录导入）
 npm test                                           # 同上（package.json scripts）
 node scripts/selfcheck.mjs                         # 一键自检：语法+测试+入口+发行资源
 ```
@@ -139,6 +142,7 @@ node scripts/selfcheck.mjs                         # 一键自检：语法+测�
 - [x] **M1 收尾**：打开文件真实路径（系统目录选择器 → 列 .json → 打开 → 保存回写）+ 路径输入兜底
 - [x] **M1 收尾**：拖拽 drop 交互（挂父/排序双语义高亮 + Host 权威校验）+ 撤销/重做对接 Host 命令栈（增/删/改名/移动全可撤）
 - [x] **v1.0 发行**：版本 1.0.0、「项目书 / ProjectBook」命名、图标 + 详情图 + locale（zh/en）
+- [x] **v2.0 大众化**：添加按钮（空文档建根/选中加子）、内置操作指南浮层（首次自动弹出 + 帮助按钮）、空文档引导、测试 84→87
 - [ ] **M2**：5 万节点渲染优化（分层 canvas/增量布局/区间树 hit-test）
 - [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、路径黑名单安全
 
