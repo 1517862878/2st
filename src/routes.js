@@ -8,6 +8,8 @@
  *   POST /files/pick     {}           弹系统目录选择框 → {path|null, cancelled, available}
  *   POST /files/list     {dir}        列目录内 *.json 文件（只读）→ {dir, entries[]}
  *   PUT  /docs/:docId    {tree, expectedRevision}   显式保存（全量；含格式还原 + 冲突）
+ *   POST /docs/:docId/undo   {}       撤销（Host 命令栈）→ {ok, doc, undoable, redoable}
+ *   POST /docs/:docId/redo   {}       重做（Host 命令栈）→ {ok, doc, undoable, redoable}
  *   POST /nodes          {parentId, index, node}    新增节点
  *   PATCH /nodes/:id     {patch}                    节点级字段修改
  *   DELETE /nodes/:id    {soft:true}                软删除进回收站
@@ -63,7 +65,8 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     }
     const store = new TreeStore(doc)
     const docId = makeId()
-    session.set(docId, { store, persister, path: filePath })
+    // readOnly 必须进 session entry：handleSave/handleUndoRedo/mutateStore 的只读检查读它
+    session.set(docId, { store, persister, path: filePath, readOnly })
     return { docId, doc, revision: persister.revision, readOnly, existed }
   }
 
@@ -107,7 +110,7 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     const doc = newDocument()
     const docId = makeId()
     const persister = new Persister('', { dataDir }) // 未落盘新品
-    session.set(docId, { store: new TreeStore(doc), persister, path: '' })
+    session.set(docId, { store: new TreeStore(doc), persister, path: '', readOnly: false })
     sendJson(res, 200, { docId, doc, revision: 1, readOnly: false })
   }
 
@@ -209,7 +212,30 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     if (entry.readOnly) return sendError(res, 403, 'READ_ONLY', '只读文档不能编辑')
     try {
       const result = entry.store[fnName](...args)
-      return sendJson(res, 200, { ok: true, result })
+      // 所有编辑操作统一返回最新 doc + 栈状态（result 兼容旧契约，doc 供客户端刷新）
+      return sendJson(res, 200, {
+        ok: true,
+        result,
+        doc: entry.store.getDocumentForSave(),
+        undoable: entry.store.undoStack.length > 0,
+        redoable: entry.store.redoStack.length > 0,
+      })
+    } catch (err) {
+      return sendError(res, 400, 'STORE_ERROR', err.message)
+    }
+  }
+
+  /** undo/redo：Host 命令栈执行，返回最新 doc 深拷贝 + 栈状态（客户端据此重算布局）。 */
+  function handleUndoRedo(entry, action, res) {
+    if (entry.readOnly) return sendError(res, 403, 'READ_ONLY', '只读文档不能编辑')
+    try {
+      const applied = entry.store[action]()
+      return sendJson(res, 200, {
+        ok: applied,
+        doc: entry.store.getDocumentForSave(),
+        undoable: entry.store.undoStack.length > 0,
+        redoable: entry.store.redoStack.length > 0,
+      })
     } catch (err) {
       return sendError(res, 400, 'STORE_ERROR', err.message)
     }
@@ -241,6 +267,20 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
       return handleSave(req, res, body, entry)
     }
 
+    // /docs/:docId/undo | /docs/:docId/redo (POST) —— Host 命令栈是权威
+    const undoMatch = routePath.match(/^\/docs\/([^/]+)\/undo$/)
+    if (undoMatch && method === 'POST') {
+      const entry = docContext(req, { docId: undoMatch[1] }, res)
+      if (!entry) return true
+      return handleUndoRedo(entry, 'undo', res)
+    }
+    const redoMatch = routePath.match(/^\/docs\/([^/]+)\/redo$/)
+    if (redoMatch && method === 'POST') {
+      const entry = docContext(req, { docId: redoMatch[1] }, res)
+      if (!entry) return true
+      return handleUndoRedo(entry, 'redo', res)
+    }
+
     // /nodes (POST)
     if (routePath === '/nodes' && method === 'POST') {
       const parentId = body?.parentId
@@ -265,13 +305,24 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
       if (method === 'DELETE') return mutateStore(entry, 'removeNode', [id, { soft: body?.soft !== false }], res)
     }
 
-    // /nodes/:id/move (POST)
+    // /nodes/:id/move (POST) —— 返回最新 doc + 栈状态（客户端拖拽后据此刷新）
     const moveMatch = routePath.match(/^\/nodes\/([^/]+)\/move$/)
     if (moveMatch && method === 'POST') {
       const id = moveMatch[1]
       const entry = [...session.values()].find(e => e.store.getNode(id))
       if (!entry) return sendError(res, 404, 'NODE_NOT_FOUND', `节点 ${id} 不存在`)
-      return mutateStore(entry, 'moveNode', [id, body?.parentId, body?.index], res)
+      if (entry.readOnly) return sendError(res, 403, 'READ_ONLY', '只读文档不能编辑')
+      try {
+        entry.store.moveNode(id, body?.parentId, body?.index)
+        return sendJson(res, 200, {
+          ok: true,
+          doc: entry.store.getDocumentForSave(),
+          undoable: entry.store.undoStack.length > 0,
+          redoable: entry.store.redoStack.length > 0,
+        })
+      } catch (err) {
+        return sendError(res, 400, 'STORE_ERROR', err.message)
+      }
     }
 
     return sendError(res, 404, 'NOT_FOUND', `未知端点 ${method} ${routePath}`)

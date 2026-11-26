@@ -247,3 +247,123 @@ test('routes: 保存前校验失败 -> 400 VALIDATION_FAILED', async () => {
   assert.equal(JSON.parse(save.body).error.code, 'VALIDATION_FAILED')
   fs.rmSync(dir, { recursive: true, force: true })
 })
+
+// ── docs/:docId/undo | redo（Host 命令栈）─────────────────────────
+test('routes: undo/redo 走 Host 命令栈并返回最新 doc', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-undo-'))
+  const file = path.join(dir, 't.json')
+  const doc = newDocument({ title: 'U' })
+  doc.trees = [{ id: 'root', type: 'project', label: '根', children: [] }]
+  fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8')
+  const req = await createMockServer()
+  const opened = await req('POST', '/api/process-tree/files/open', { path: file })
+  const { docId } = JSON.parse(opened.body)
+
+  // add 一个节点（undoable=true）
+  const add = await req('POST', '/api/process-tree/nodes', {
+    parentId: 'root', node: { type: 'process', label: '进程' },
+  })
+  assert.equal(add.status, 200)
+
+  // redo：无内容可重做
+  const redoEmpty = await req('POST', `/api/process-tree/docs/${docId}/redo`, {})
+  assert.equal(redoEmpty.status, 200)
+  assert.equal(JSON.parse(redoEmpty.body).ok, false)
+
+  // undo：弹回 add
+  const undo = await req('POST', `/api/process-tree/docs/${docId}/undo`, {})
+  assert.equal(undo.status, 200)
+  const undoBody = JSON.parse(undo.body)
+  assert.equal(undoBody.ok, true)
+  assert.equal(undoBody.doc.trees[0].children.length, 0) // add 被撤销
+  assert.equal(undoBody.undoable, false)
+  assert.equal(undoBody.redoable, true)
+
+  // redo：重做 add
+  const redo = await req('POST', `/api/process-tree/docs/${docId}/redo`, {})
+  assert.equal(redo.status, 200)
+  const redoBody = JSON.parse(redo.body)
+  assert.equal(redoBody.ok, true)
+  assert.equal(redoBody.doc.trees[0].children.length, 1) // 节点回来
+  assert.equal(redoBody.redoable, false)
+
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// ── 只读会话不能 undo/redo ───────────────────────────────────────
+test('routes: 只读文档 undo -> 403 READ_ONLY', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-ro-'))
+  const file = path.join(dir, 't.json')
+  const doc = newDocument({ title: 'RO' })
+  doc.trees = [{ id: 'r', type: 'project', label: '根', children: [] }]
+  fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8')
+  const req = await createMockServer()
+
+  // 模拟只读会话：直接塞一个 readOnly 的 persister 到注册表（openDoc 会复用）
+  // 第一会话打开（可写），第二会话同路径打开 → readOnly:true
+  await req('POST', '/api/process-tree/files/open', { path: file })
+  const second = await req('POST', '/api/process-tree/files/open', { path: file })
+  assert.equal(JSON.parse(second.body).readOnly, true)
+  const roDocId = JSON.parse(second.body).docId
+  const ro = await req('POST', `/api/process-tree/docs/${roDocId}/undo`, {})
+  assert.equal(ro.status, 403)
+  assert.equal(JSON.parse(ro.body).error.code, 'READ_ONLY')
+
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// ── /nodes/:id/move 返回最新 doc + 栈状态（拖拽闭环）─────────────
+test('routes: move 返回最新 doc 且 undoable 反映', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-move-'))
+  const file = path.join(dir, 't.json')
+  const doc = newDocument({ title: 'M' })
+  doc.trees = [{
+    id: 'p', type: 'project', label: '项目', children: [
+      { id: 'a', type: 'process', label: '甲', children: [] },
+      { id: 'b', type: 'process', label: '乙', children: [] },
+    ],
+  }]
+  fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8')
+  const req = await createMockServer()
+  const opened = await req('POST', '/api/process-tree/files/open', { path: file })
+  const { docId } = JSON.parse(opened.body)
+
+  // 把 b 移到 a 的子节点（挂父）
+  const move = await req('POST', '/api/process-tree/nodes/b/move', { parentId: 'a', index: 0 })
+  assert.equal(move.status, 200)
+  const moveBody = JSON.parse(move.body)
+  assert.equal(moveBody.ok, true)
+  assert.ok(moveBody.doc, 'move 应返回最新 doc')
+  const a = moveBody.doc.trees[0].children.find(c => c.id === 'a')
+  assert.equal(a.children.length, 1)
+  assert.equal(a.children[0].id, 'b')
+  assert.equal(moveBody.undoable, true)
+
+  // 现在可撤销 move
+  const undo = await req('POST', `/api/process-tree/docs/${docId}/undo`, {})
+  assert.equal(JSON.parse(undo.body).ok, true)
+  assert.equal(JSON.parse(undo.body).doc.trees[0].children.length, 2) // b 回到根 children
+
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('routes: move 非法（层级矩阵/防环）-> 400 STORE_ERROR', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-move2-'))
+  const file = path.join(dir, 't.json')
+  const doc = newDocument({ title: 'M2' })
+  doc.trees = [{
+    id: 'p', type: 'project', label: '项目', children: [
+      { id: 't', type: 'task', label: '叶子', children: [] },
+    ],
+  }]
+  fs.writeFileSync(file, JSON.stringify(doc, null, 2), 'utf8')
+  const req = await createMockServer()
+  await req('POST', '/api/process-tree/files/open', { path: file })
+
+  // task 下不能挂 process（层级矩阵）
+  const bad = await req('POST', '/api/process-tree/nodes/p/move', { parentId: 't', index: 0 })
+  assert.equal(bad.status, 400)
+  assert.equal(JSON.parse(bad.body).error.code, 'STORE_ERROR')
+
+  fs.rmSync(dir, { recursive: true, force: true })
+})

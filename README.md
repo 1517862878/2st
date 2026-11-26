@@ -24,7 +24,12 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 ## 使用
 
 - **打开**：点「打开…」→ 系统目录选择器选目录 → 点列表里的 `.json` 文件；或直接在底部输入框粘贴文件完整路径后回车
-- **编辑**：双击节点改名；单击选中；折叠按钮收起/展开
+- **编辑**：
+  - 双击节点改名（走 Host 命令栈，可撤销）
+  - 单击选中 →「删除」按钮软删（进回收站，可撤销）
+  - **拖拽**：按住节点拖动，落点实时判定并高亮——**绿色框**=挂为子节点、**蓝色线**=排序到其前/后；松手执行移动（类型矩阵与防环由 Host 权威校验，非法落点不执行）
+  - 折叠按钮收起/展开
+- **撤销/重做**：工具栏按钮，**Host 命令栈是权威**（增/删/改名/移动全部可撤销，上限 100 步）
 - **保存**：显式点「保存」才写回**原文件**（原子写 + `.bak`；换行/缩进原样还原）
 
 ## 数据文件格式（JSON 主格式）
@@ -74,6 +79,8 @@ POST /files/new   {}                 → {docId, doc, revision}
 POST /files/pick  {}                 弹系统目录选择框（DSH directoryPicker seam）→ {path|null, cancelled, available}
 POST /files/list  {dir}              只读列目录内 *.json → {dir, entries[]}
 PUT  /docs/:docId {tree?, expectedRevision}   显式保存（校验+冲突）
+POST /docs/:docId/undo {}             撤销（Host 命令栈）→ {ok, doc, undoable, redoable}
+POST /docs/:docId/redo {}             重做（Host 命令栈）→ {ok, doc, undoable, redoable}
 POST /nodes       {parentId, index, node}    新增（服务端生成 id）
 PATCH /nodes/:id  {patch}            label/status/progress/branchStyle...
 DELETE /nodes/:id {soft:true}        软删除
@@ -118,7 +125,7 @@ node scripts/selfcheck.mjs      # 自检：语法 + 60 项单测 + 入口可导�
 ## 测试
 
 ```bash
-node --test --test-isolation=none src/__tests__/   # 单元测试（当前 83 项全绿）
+node --test --test-isolation=none src/__tests__/layout.test.js src/__tests__/schema.test.js src/__tests__/routes-trust.test.js src/__tests__/store-persist.test.js   # 单元测试（当前 84 项全绿；勿用目录导入）
 npm test                                           # 同上（package.json scripts）
 node scripts/selfcheck.mjs                         # 一键自检：语法+测试+入口+发行资源
 ```
@@ -130,9 +137,10 @@ node scripts/selfcheck.mjs                         # 一键自检：语法+测�
 - [x] **M1 骨架+服务层**：槽位验证、数据层、Host API、trust fence
 - [x] **M1 Canvas 渲染**：双 canvas 科技风枝干树 + 折叠 + 交互 + 工具栏 + 视图层隔离
 - [x] **M1 收尾**：打开文件真实路径（系统目录选择器 → 列 .json → 打开 → 保存回写）+ 路径输入兜底
+- [x] **M1 收尾**：拖拽 drop 交互（挂父/排序双语义高亮 + Host 权威校验）+ 撤销/重做对接 Host 命令栈（增/删/改名/移动全可撤）
 - [x] **v1.0 发行**：版本 1.0.0、「项目书 / ProjectBook」命名、图标 + 详情图 + locale（zh/en）
 - [ ] **M2**：5 万节点渲染优化（分层 canvas/增量布局/区间树 hit-test）
-- [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、拖拽 drop 交互、撤销/重做接 Host 命令栈
+- [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、路径黑名单安全
 
 ## License
 

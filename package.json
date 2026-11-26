@@ -34,7 +34,7 @@
     "node": "^22.19.0 || >=24.0.0"
   },
   "scripts": {
-    "test": "node --test --test-isolation=none src/__tests__/",
+    "test": "node --test --test-isolation=none src/__tests__/layout.test.js src/__tests__/schema.test.js src/__tests__/routes-trust.test.js src/__tests__/store-persist.test.js",
     "selfcheck": "node scripts/selfcheck.mjs",
     "syntax": "node --check index.js && for f in src/*.js; do node --check \"$f\" || exit 1; done && echo 'syntax OK'"
   },

@@ -125,8 +125,12 @@ window.__ModuleLoader__.load({
       const [redoable, setRedoable] = useState(false)
       const [toast, setToast] = useState(null)
       const [selected, setSelected] = useState(null) // 节点 id
-      const [dragging, setDragging] = useState(null) // {id, x, y}
+      const [dragging, setDragging] = useState(null) // {id, dx, dy} 拖拽中的节点
+      const dragDropRef = useRef(null)   // { targetId, mode: 'child'|'before'|'after' } 落点提示（ref 避免重渲染）
+      const [dropHint, setDropHint] = useState(null) // 同 dragDropRef，供 drawStatic 读取（state 触发重绘）
+      const [draggingGhost, setDraggingGhost] = useState(null) // {id, x, y} 拖拽幽灵（画布坐标）
       const [editing, setEditing] = useState(null)   // 双击编辑中节点 id
+      const editInputRef = useRef(null)          // 改名输入框 ref（「完成」按钮读取）
       const [hoverId, setHoverId] = useState(null)
       const [pickerOpen, setPickerOpen] = useState(false) // 文件选择浮层
       const [pickerDir, setPickerDir] = useState('')       // 当前列出的目录
@@ -146,15 +150,6 @@ window.__ModuleLoader__.load({
       }, [])
 
       const notify = (msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }
-
-      // 刷新撤销/脏标志
-      const refreshUndo = () => {
-        const s = storeRef.current
-        if (!s) { setUndoable(false); setRedoable(false); setDirty(false); return }
-        setUndoable(s.undoStack?.length > 0)
-        setRedoable(s.redoStack?.length > 0)
-        setDirty(s.dirty || dirtyRef.current)
-      }
 
       // 画布绘制（静态层）
       const drawStatic = useCallback(() => {
@@ -260,8 +255,41 @@ window.__ModuleLoader__.load({
             ctx.textAlign = 'left'
           }
         }
+
+        // 拖拽落点高亮（挂父=绿框 / 排序=蓝线）与幽灵节点
+        if (dragging?.id && dropHint) {
+          const dn = nodes.get(dropHint.targetId)
+          if (dn) {
+            const dx = dn.x - dn.w / 2, dy = dn.y - dn.h / 2
+            if (dropHint.mode === 'child') {
+              ctx.strokeStyle = '#33e0b0'
+              ctx.lineWidth = 2.4
+              ctx.setLineDash([6, 4])
+              ctx.strokeRect(dx - 4, dy - 4, dn.w + 8, dn.h + 8)
+              ctx.setLineDash([])
+            } else {
+              const lineY = dropHint.mode === 'before' ? dy - 4 : dy + dn.h + 4
+              ctx.strokeStyle = '#4da3ff'
+              ctx.lineWidth = 3
+              ctx.beginPath()
+              ctx.moveTo(dx - 4, lineY); ctx.lineTo(dx + dn.w + 4, lineY)
+              ctx.stroke()
+            }
+          }
+        }
+        if (draggingGhost?.id && nodes.has(draggingGhost.id)) {
+          const gn = nodes.get(draggingGhost.id)
+          const gx = draggingGhost.x - gn.w / 2, gy = draggingGhost.y - gn.h / 2
+          ctx.globalAlpha = 0.55
+          ctx.fillStyle = 'rgba(40,80,140,0.5)'
+          ctx.strokeStyle = '#4da3ff'
+          ctx.lineWidth = 1.6
+          roundRect(ctx, gx, gy, gn.w, gn.h, 8)
+          ctx.fill(); ctx.stroke()
+          ctx.globalAlpha = 1
+        }
         ctx.restore()
-      }, [doc, theme, scale, selected, hoverId, view])
+      }, [doc, theme, scale, selected, hoverId, view, dragging, dropHint, draggingGhost])
 
       // 动画层（折叠/选中脉动）
       const drawAnim = useCallback(() => {
@@ -328,9 +356,11 @@ window.__ModuleLoader__.load({
             storeRef.current = { doc: data.doc, undoStack: [], redoStack: [], dirty: false }
             regRef.current = { docId: data.docId, revision: data.revision }
             dirtyRef.current = false
+            setUndoable(false)
+            setRedoable(false)
+            setDirty(false)
             setNodeCount(countNodes(data.doc))
             computeLayoutFor(data.doc, {})
-            refreshUndo()
             notify(readOnly ? `已打开（只读，另一会话）: ${filePath}` : `已打开: ${filePath}`)
           } else {
             notify(`打开失败: ${data.error?.message || '未知错误'}`)
@@ -355,9 +385,11 @@ window.__ModuleLoader__.load({
             storeRef.current = { doc: data.doc, undoStack: [], redoStack: [], dirty: false }
             regRef.current = { docId: data.docId, revision: data.revision }
             dirtyRef.current = false
+            setUndoable(false)
+            setRedoable(false)
+            setDirty(false)
             setNodeCount(0)
             computeLayoutFor(data.doc, {})
-            refreshUndo()
             notify('已新建空文档（未保存）')
           }
         } catch (err) { notify(`新建失败: ${err.message}`) }
@@ -432,7 +464,7 @@ window.__ModuleLoader__.load({
             regRef.current = { docId, revision: data.revision }
             storeRef.current.dirty = false
             dirtyRef.current = false
-            refreshUndo()
+            setDirty(false) // 保存完成，撤销栈仍在（undoable/redoable 不清零）
             notify(`已保存 (revision ${data.revision})`)
           } else {
             notify(`保存失败: ${data.error?.message || '未知错误'}`)
@@ -450,18 +482,66 @@ window.__ModuleLoader__.load({
           })
           const data = await r.json()
           if (r.ok) {
-            const id = data.result
-            const target = s.doc.trees[0]
-            target.children = target.children || []
-            target.children.push({ id, type: 'task', label: '新节点', children: [] })
-            s.undoStack.push({ type: 'add' })
+            // Host 命令栈是权威：用返回的最新 doc 刷新，不再本地维护命令栈
+            storeRef.current.doc = data.doc
             dirtyRef.current = true
-            setDoc({ ...s.doc })
-            computeLayoutFor(s.doc, view)
-            refreshUndo()
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
             notify('已添加节点（未保存）')
           } else notify(`添加失败: ${data.error?.message || ''}`)
         } catch (err) { notify(`添加失败: ${err.message}`) }
+      }, [apiBase, readOnly, view])
+
+      // 双击改名：走 Host PATCH（进命令栈，可撤销）
+      const renameNode = useCallback(async (id, label) => {
+        const s = storeRef.current
+        if (!s || readOnly) return notify('只读或未打开')
+        try {
+          const r = await fetch(`${apiBase}nodes/${id}`, {
+            method: 'PATCH', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ patch: { label } }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            storeRef.current.doc = data.doc
+            dirtyRef.current = true
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
+          } else {
+            notify(`改名失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) { notify(`改名失败: ${err.message}`) }
+      }, [apiBase, readOnly, view])
+
+      // 删除节点（软删进回收站，可撤销）
+      const deleteNode = useCallback(async (id) => {
+        const s = storeRef.current
+        if (!s || readOnly) return notify('只读或未打开')
+        try {
+          const r = await fetch(`${apiBase}nodes/${id}`, {
+            method: 'DELETE', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ soft: true }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            storeRef.current.doc = data.doc
+            dirtyRef.current = true
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
+            notify('已删除（软删，可撤销）')
+          } else {
+            notify(`删除失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) { notify(`删除失败: ${err.message}`) }
       }, [apiBase, readOnly, view])
 
       const toggleCollapse = useCallback((id) => {
@@ -481,30 +561,76 @@ window.__ModuleLoader__.load({
 
       const undo = async () => {
         const s = storeRef.current
-        if (!s || !s.undoStack.length) return
-        // M1：调用 Host 侧 undo 更稳妥 —— 这里 client 只维护命令栈，Host 是权威
-        s.undoStack.pop()
-        dirtyRef.current = true
-        refreshUndo()
-        notify('撤销（M1 简化：已弹栈，重载以反映）')
+        if (!s || !docId) return notify('没有可撤销的文档')
+        try {
+          const r = await fetch(`${apiBase}docs/${docId}/undo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+          const data = await r.json()
+          if (r.ok) {
+            storeRef.current.doc = data.doc
+            dirtyRef.current = true
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
+            if (data.ok === false) notify('没有可撤销的操作')
+          } else {
+            notify(`撤销失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) { notify(`撤销失败: ${err.message}`) }
       }
       const redo = async () => {
         const s = storeRef.current
-        if (!s || !s.redoStack?.length) return
-        s.redoStack.pop()
-        refreshUndo()
+        if (!s || !docId) return notify('没有可重做的文档')
+        try {
+          const r = await fetch(`${apiBase}docs/${docId}/redo`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+          const data = await r.json()
+          if (r.ok) {
+            storeRef.current.doc = data.doc
+            dirtyRef.current = true
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
+            if (data.ok === false) notify('没有可重做的操作')
+          } else {
+            notify(`重做失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) { notify(`重做失败: ${err.message}`) }
       }
 
-      // 画布交互：点击选中 / 双击编辑 / 拖拽（挂父或排序）
+      // 画布交互：点击选中 / 双击编辑 / 拖拽（挂父或排序，落点实时判定 + 高亮）
       const onCanvasMouseDown = useCallback((e) => {
         const canvas = staticRef.current
         const rect = canvas.getBoundingClientRect()
         const px = (e.clientX - rect.left - viewportRef.current.ox) / scale
         const py = (e.clientY - rect.top - viewportRef.current.oy) / scale
         const hit = hitTest(layoutRef.current, px, py, 8)
-        if (hit) { setSelected(hit.id); setDragging({ id: hit.id, dx: e.clientX - px * scale, dy: e.clientY - py * scale }) }
-        else setSelected(null)
+        if (hit) {
+          setSelected(hit.id)
+          // 拖拽起始：记录节点 id 与鼠标相对画布的偏移（ghost 跟随）
+          const n = layoutRef.current.nodes.get(hit.id)
+          setDragging({ id: hit.id, dx: px - n.x, dy: py - n.y })
+          setDraggingGhost({ id: hit.id, x: px, y: py })
+          dragDropRef.current = null
+          setDropHint(null)
+        } else {
+          setSelected(null)
+        }
       }, [scale])
+
+      // 判定拖拽落点：命中节点 T（≠ 拖动节点）→ mode=child/before/after；无效则 null
+      const computeDrop = useCallback((px, py, dragId) => {
+        const layout = layoutRef.current
+        const hit = hitTest(layout, px, py, 8)
+        if (!hit || hit.id === dragId) return null
+        const n = layout.nodes.get(hit.id)
+        // 中心 40% 高度 → 挂父；否则按 y 上下分 before/after
+        const centerBand = n.h * 0.4
+        if (py >= n.y - centerBand / 2 && py <= n.y + centerBand / 2) return { targetId: hit.id, mode: 'child' }
+        return { targetId: hit.id, mode: py < n.y ? 'before' : 'after' }
+      }, [])
 
       const onCanvasMouseMove = useCallback((e) => {
         const canvas = staticRef.current
@@ -513,8 +639,84 @@ window.__ModuleLoader__.load({
         const py = (e.clientY - rect.top - viewportRef.current.oy) / scale
         const hit = hitTest(layoutRef.current, px, py, 8)
         setHoverId(hit?.id ?? null)
-        if (dragging?.id) { /* 拖拽移动 —— M1 简化：仅 hover 更新，拖放交互 M2 */ }
-      }, [scale, dragging])
+        if (dragging?.id) {
+          // 拖拽中：更新幽灵位置 + 实时落点（draggingGhost/dropHint 变化会触发 drawStatic 重绘）
+          setDraggingGhost({ id: dragging.id, x: px, y: py })
+          const drop = computeDrop(px, py, dragging.id)
+          dragDropRef.current = drop
+          setDropHint(drop ? { ...drop } : null)
+        }
+      }, [scale, dragging, computeDrop])
+
+      // 判断落点是否合法（层级矩阵 / 防环）：客户端预检 + Host 权威
+      const dropAllowed = useCallback((drop) => {
+        const s = storeRef.current
+        if (!s || !drop) return false
+        const dragNode = findNode(s.doc, dragging?.id)
+        const targetNode = findNode(s.doc, drop.targetId)
+        if (!dragNode || !targetNode) return false
+        if (drop.mode === 'child') {
+          const allowed = TYPE_MATRIX_CLIENT[targetNode.type] || []
+          if (!allowed.includes(dragNode.type)) return false
+          // 防环：target 不能是 drag 的后代
+          let p = targetNode
+          while (p) { if (p.id === dragNode.id) return false; p = findNode(s.doc, parentIdOf(s.doc, p.id)) }
+        }
+        return true
+      }, [dragging])
+
+      const onCanvasMouseUp = useCallback(async (e) => {
+        const dragId = dragging?.id
+        if (!dragId) return
+        const drop = dragDropRef.current
+        setDragging(null)
+        setDraggingGhost(null)
+        dragDropRef.current = null
+        setDropHint(null)
+        if (!drop || !dropAllowed(drop)) return
+
+        const s = storeRef.current
+        if (!s || readOnly) return notify('只读文档不能移动')
+        // 计算父节点与 index
+        let parentId, index
+        const dragNode = findNode(s.doc, dragId)
+        const targetNode = findNode(s.doc, drop.targetId)
+        if (drop.mode === 'child') {
+          parentId = drop.targetId
+          index = targetNode.children?.length || 0
+        } else {
+          const targetParent = parentIdOf(s.doc, drop.targetId)
+          parentId = targetParent
+          const siblings = findNode(s.doc, parentId)?.children || s.doc.trees
+          const tIdx = siblings.findIndex(c => c.id === drop.targetId)
+          let i = drop.mode === 'before' ? tIdx : tIdx + 1
+          // 移除拖动节点自身（若在同一父内）再定最终 index
+          const selfIdx = siblings.findIndex(c => c.id === dragId)
+          if (selfIdx === -1) index = i
+          else index = i > selfIdx ? i - 1 : i
+          if (parentId === parentIdOf(s.doc, dragId) && index === selfIdx) return // 原地
+        }
+        try {
+          const r = await fetch(`${apiBase}nodes/${dragId}/move`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ parentId, index }),
+          })
+          const data = await r.json()
+          if (r.ok) {
+            // Host 已执行 move（含防环/层级矩阵权威校验）；用返回的最新 doc 刷新
+            storeRef.current.doc = data.doc
+            dirtyRef.current = true
+            setDoc({ ...data.doc })
+            computeLayoutFor(data.doc, view)
+            setUndoable(data.undoable)
+            setRedoable(data.redoable)
+            setDirty(true)
+            notify(`已移动「${dragNode.label || ''}」`)
+          } else {
+            notify(`移动失败: ${data.error?.message || '未知错误'}`)
+          }
+        } catch (err) { notify(`移动失败: ${err.message}`) }
+      }, [dragging, dropAllowed, readOnly, apiBase, view, computeLayoutFor])
 
       const onCanvasDoubleClick = useCallback((e) => {
         const canvas = staticRef.current
@@ -546,7 +748,9 @@ window.__ModuleLoader__.load({
         // 画布（双 canvas）
         h('div', { style: { position: 'relative', width: '100%', height: 520, border: '1px solid var(--dsw-alias-border-subtle, #26466b)', borderRadius: 10, overflow: 'hidden' } },
           h('canvas', { ref: staticRef, 'data-layer': 'static', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', cursor: 'crosshair' },
-            onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseLeave: () => setHoverId(null), onDoubleClick: onCanvasDoubleClick }),
+            onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseUp: onCanvasMouseUp,
+            onMouseLeave: () => { setHoverId(null); if (dragging?.id) { setDraggingGhost(null); dragDropRef.current = null; setDropHint(null) } },
+            onDoubleClick: onCanvasDoubleClick }),
           h('canvas', { ref: animRef, 'data-layer': 'anim', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' } }),
         ),
         // 文件选择浮层（打开流程）
@@ -574,31 +778,36 @@ window.__ModuleLoader__.load({
                       h('span', { style: { fontSize: 11, color: '#7a93b8', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.path)))),
             h('div', { style: { padding: '10px 14px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#7a93b8' } },
               '选择目录后列出其中的 .json 文件；点击即打开（编辑后「保存」回写原文件）。'))),
-        // 双击编辑浮层
+        // 双击编辑浮层（改名走 Host PATCH，进命令栈可撤销）
         editing && h('div', { style: { marginTop: 6 } },
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
             h('input', {
+              ref: editInputRef,
               defaultValue: doc && findNode(doc, editing)?.label || '',
               style: { ...input, flex: 1 },
               onKeyDown: (e) => {
                 if (e.key === 'Enter') {
-                  const s = storeRef.current
-                  const node = findNode(s?.doc, editing)
-                  if (node) {
-                    node.label = e.target.value
-                    dirtyRef.current = true
-                    setDoc({ ...s.doc })
-                    computeLayoutFor(s.doc, view)
-                    refreshUndo()
-                  }
+                  const label = e.target.value.trim()
+                  if (label) renameNode(editing, label)
                   setEditing(null)
                 }
                 if (e.key === 'Escape') setEditing(null)
               },
             }),
-            h('button', { onClick: () => setEditing(null), style: btn }, '完成'),
+            h('button', {
+              onClick: () => {
+                const value = editInputRef.current?.value
+                if (value && value.trim()) renameNode(editing, value.trim())
+                setEditing(null)
+              }, style: btn,
+            }, '完成'),
           ),
         ),
+        // 快捷键：Delete 删除选中节点（软删，进命令栈可撤销）
+        h('div', { style: { marginTop: 6, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)' } },
+          selected && !editing
+            ? h('button', { onClick: () => deleteNode(selected), style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, `删除「${findNode(doc, selected)?.label || ''}」`)
+            : null),
         // toast
         toast && h('div', { style: { position: 'fixed', bottom: 24, right: 24, background: '#16283f', color: '#dcebff', padding: '8px 14px', borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.4)', fontSize: 13, zIndex: 9999 } }, toast),
         // 底部状态行 + 路径输入兜底
@@ -625,6 +834,29 @@ window.__ModuleLoader__.load({
       }
       walk(doc.trees)
       return found
+    }
+
+    // 与 src/schema.js TYPE_MATRIX 对齐（客户端预检；Host 仍权威校验）
+    const TYPE_MATRIX_CLIENT = {
+      project: ['subproject', 'process', 'task'],
+      subproject: ['subproject', 'process', 'task'],
+      process: ['process', 'task'],
+      task: [],
+    }
+
+    // 找节点的父节点（自上而下遍历；顶层 tree 返回 null）
+    function parentIdOf(doc, id) {
+      if (!doc) return null
+      let parentId = null
+      const walk = (nodes, pid) => {
+        for (const n of nodes || []) {
+          if (n.id === id) { parentId = pid; return true }
+          if (walk(n.children, n.id)) return true
+        }
+        return false
+      }
+      walk(doc.trees, null)
+      return parentId
     }
 
     function truncate(s, max) { return s.length > max ? s.slice(0, max - 1) + '…' : s }
