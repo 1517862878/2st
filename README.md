@@ -1,8 +1,8 @@
-# dsh-process-tree · 进程树浏览器
+# 项目书（ProjectBook）· dsh-process-tree
 
-把结构文件（JSON / Markdown）里的「项目 → 分项 → 进程」渲染成**科技风枝干树**的 DeepSeek Harness 插件。支持完整编辑（增删改/拖拽/折叠/撤销）与持久化（原子写 + autosave + 冲突检测），运行在 DSH 设置页面板。
+把结构文件（JSON）里的「项目 → 分项 → 进程」渲染成**科技风枝干树**的 DeepSeek Harness 插件。支持完整编辑（增删改/拖拽/折叠/撤销）与持久化（原子写 + autosave + 冲突检测），运行在 DSH 设置页面板。
 
-> 状态：**M1 骨架 + 服务层完成**（槽位验证、数据层、Host API、trust fence 已就绪）；Canvas 渲染与编辑交互进行中。
+> 状态：**v1.0 已发布**（M1 全量：数据层 + Host API + trust fence + 双 canvas 渲染 + 打开/新建/保存/撤销/重做/缩放/主题；「打开文件」真实路径已接入）。
 
 ## 安在 DSH 上
 
@@ -17,9 +17,15 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 // dsh.profile.bundles
 "dsh-process-tree",
 ```
-重启 DSH → 设置页出现「进程树浏览器」面板。
+重启 DSH → 设置页出现「**项目书**」面板。
 
-**普通用户**：`pnpm add github:1517862878/2st`（开发中，发布后补 tgz 直链）。
+**普通用户**：`pnpm add github:1517862878/2st`（发布后补 tgz 直链）。
+
+## 使用
+
+- **打开**：点「打开…」→ 系统目录选择器选目录 → 点列表里的 `.json` 文件；或直接在底部输入框粘贴文件完整路径后回车
+- **编辑**：双击节点改名；单击选中；折叠按钮收起/展开
+- **保存**：显式点「保存」才写回**原文件**（原子写 + `.bak`；换行/缩进原样还原）
 
 ## 数据文件格式（JSON 主格式）
 
@@ -65,6 +71,8 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 GET  /health                         存活探针
 POST /files/open  {path}             → {docId, doc, revision, readOnly}
 POST /files/new   {}                 → {docId, doc, revision}
+POST /files/pick  {}                 弹系统目录选择框（DSH directoryPicker seam）→ {path|null, cancelled, available}
+POST /files/list  {dir}              只读列目录内 *.json → {dir, entries[]}
 PUT  /docs/:docId {tree?, expectedRevision}   显式保存（校验+冲突）
 POST /nodes       {parentId, index, node}    新增（服务端生成 id）
 PATCH /nodes/:id  {patch}            label/status/progress/branchStyle...
@@ -110,19 +118,21 @@ node scripts/selfcheck.mjs      # 自检：语法 + 60 项单测 + 入口可导�
 ## 测试
 
 ```bash
-node --test --test-isolation=none src/__tests__/   # 单元测试（当前 60 项全绿）
+node --test --test-isolation=none src/__tests__/   # 单元测试（当前 83 项全绿）
 npm test                                           # 同上（package.json scripts）
-node scripts/selfcheck.mjs                         # 一键自检：语法+测试+入口
+node scripts/selfcheck.mjs                         # 一键自检：语法+测试+入口+发行资源
 ```
 
-覆盖：schema 校验/层级矩阵/未知字段透传、CRLF 探测还原、命令栈撤销重做、回收站、事务、原子写、冲突检测、文档注册表、trust fence、API 路由。
+覆盖：schema 校验/层级矩阵/未知字段透传、CRLF 探测还原、命令栈撤销重做、回收站、事务、原子写、冲突检测、文档注册表、trust fence、API 路由（含 files/pick 目录选择、files/list 列 .json）。
 
 ## 里程碑
 
-- [x] **M1 骨架+服务层**：槽位验证、数据层、Host API、trust fence（进度 60%）
-- [ ] **M1 Canvas 渲染**：双 canvas 科技风枝干树 + 折叠 + 交互 + 工具栏 + 视图层隔离
+- [x] **M1 骨架+服务层**：槽位验证、数据层、Host API、trust fence
+- [x] **M1 Canvas 渲染**：双 canvas 科技风枝干树 + 折叠 + 交互 + 工具栏 + 视图层隔离
+- [x] **M1 收尾**：打开文件真实路径（系统目录选择器 → 列 .json → 打开 → 保存回写）+ 路径输入兜底
+- [x] **v1.0 发行**：版本 1.0.0、「项目书 / ProjectBook」命名、图标 + 详情图 + locale（zh/en）
 - [ ] **M2**：5 万节点渲染优化（分层 canvas/增量布局/区间树 hit-test）
-- [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、GitHub 发布
+- [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、拖拽 drop 交互、撤销/重做接 Host 命令栈
 
 ## License
 

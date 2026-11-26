@@ -647,6 +647,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const dispose = ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section', id: 'process-tree', order: 100,
+          label: () => '项目书',
         }, ProcessTreePanel))
         return () => { if (typeof dispose === 'function') dispose() }
       },

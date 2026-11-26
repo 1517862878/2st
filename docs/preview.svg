@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" role="img" aria-label="项目书：项目分项进程枝干树预览">
+  <!-- 640x300 无文字 feature image：项目→分项→进程 枝干树，深色科技风（双主题均可读） -->
+  <defs>
+    <linearGradient id="pt-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1220"/>
+      <stop offset="1" stop-color="#0d1a2e"/>
+    </linearGradient>
+    <linearGradient id="pt-trunk2" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#1f5fa8"/>
+      <stop offset="1" stop-color="#4da3ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="300" rx="16" fill="url(#pt-bg)"/>
+  <!-- 网格（浅，科技感） -->
+  <g stroke="#1c3554" stroke-width="1">
+    <path d="M0 60 H640 M0 120 H640 M0 180 H640 M0 240 H640"/>
+    <path d="M80 0 V300 M160 0 V300 M240 0 V300 M320 0 V300 M400 0 V300 M480 0 V300 M560 0 V300"/>
+  </g>
+  <!-- 主干 -->
+  <path d="M320 260 C320 214 320 196 320 158" stroke="url(#pt-trunk2)" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <!-- 一级分叉（三个 subproject） -->
+  <path d="M320 150 C268 132 232 118 196 96" stroke="#33e0b0" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <path d="M320 150 C320 124 320 110 320 86" stroke="#33e0b0" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <path d="M320 150 C372 132 408 118 444 96" stroke="#33e0b0" stroke-width="3" fill="none" stroke-linecap="round"/>
+  <!-- 二级分叉（process） -->
+  <path d="M196 86 C180 74 166 64 152 54" stroke="#b07bff" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <path d="M196 86 C214 74 228 64 240 54" stroke="#b07bff" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <path d="M320 76 C340 62 356 50 372 40" stroke="#b07bff" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <path d="M444 86 C460 74 474 64 488 54" stroke="#b07bff" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <!-- 三级（task 叶子） -->
+  <path d="M152 44 C148 36 146 28 146 20" stroke="#67e8f9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M240 44 C244 38 246 32 248 24" stroke="#67e8f9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M372 30 C380 22 388 16 396 10" stroke="#67e8f9" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- 根节点（project） -->
+  <rect x="290" y="256" width="60" height="30" rx="6" fill="#0e1c33" stroke="#4da3ff" stroke-width="3"/>
+  <!-- 一级节点（subproject） -->
+  <rect x="170" y="60" width="52" height="28" rx="5" fill="#0e1c33" stroke="#33e0b0" stroke-width="2.6"/>
+  <rect x="294" y="60" width="52" height="28" rx="5" fill="#0e1c33" stroke="#33e0b0" stroke-width="2.6"/>
+  <rect x="418" y="60" width="52" height="28" rx="5" fill="#0e1c33" stroke="#33e0b0" stroke-width="2.6"/>
+  <!-- 二级节点（process） -->
+  <rect x="124" y="38" width="52" height="26" rx="4" fill="#0e1c33" stroke="#b07bff" stroke-width="2.4"/>
+  <rect x="212" y="38" width="52" height="26" rx="4" fill="#0e1c33" stroke="#b07bff" stroke-width="2.4"/>
+  <rect x="344" y="22" width="52" height="26" rx="4" fill="#0e1c33" stroke="#b07bff" stroke-width="2.4"/>
+  <rect x="460" y="38" width="52" height="26" rx="4" fill="#0e1c33" stroke="#b07bff" stroke-width="2.4"/>
+  <!-- 三级节点（task） -->
+  <rect x="120" y="4" width="50" height="24" rx="4" fill="#0e1c33" stroke="#67e8f9" stroke-width="2"/>
+  <rect x="222" y="8" width="50" height="24" rx="4" fill="#0e1c33" stroke="#67e8f9" stroke-width="2"/>
+  <rect x="370" y="4" width="50" height="24" rx="4" fill="#0e1c33" stroke="#67e8f9" stroke-width="2"/>
+  <!-- 状态点 -->
+  <circle cx="145" cy="16" r="4" fill="#ffd166"/>
+  <circle cx="247" cy="20" r="4" fill="#ff5d5d"/>
+  <circle cx="395" cy="16" r="4" fill="#33e0b0"/>
+</svg>

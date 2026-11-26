@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "ProjectBook",
+    "description": "Renders the \"project → subproject → process\" hierarchy from a JSON structure file as a tech-style branch tree, with full editing (add/delete/drag/collapse/undo) and persistence (atomic write + autosave + conflict detection). Lives in the Settings panel: click '项目书' (ProjectBook), or paste a JSON file path into the input box and press Enter. 'Save' writes back to the original file, restoring its exact newline and indentation format.",
+    "detail": "docs/DETAIL.en.md"
+  }
+}

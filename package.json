@@ -1,9 +1,9 @@
 {
   "name": "dsh-process-tree",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "进程树浏览器 — 读取结构文件（JSON/Markdown），把「项目 → 分项 → 进程」渲染成科技风枝干树，支持完整编辑与持久化。跑在 DeepSeek Harness 设置页的插件面板。",
+  "description": "项目书（ProjectBook）— 把结构文件（JSON）里的「项目 → 分项 → 进程」渲染成科技风枝干树，支持完整编辑与持久化。跑在 DeepSeek Harness 设置页的插件面板。",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
@@ -26,7 +26,9 @@
     "dsh",
     "dsh-plugin",
     "process-tree",
-    "tree-view"
+    "project-book",
+    "tree-view",
+    "项目书"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0"

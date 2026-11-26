@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" role="img" aria-label="项目书">
+  <!-- 科技风枝干树：每个子节点一条独立枝干（project→subproject→process→task） -->
+  <defs>
+    <linearGradient id="pt-trunk" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#1f5fa8"/>
+      <stop offset="1" stop-color="#4da3ff"/>
+    </linearGradient>
+  </defs>
+  <!-- 主干（project） -->
+  <path d="M18 30 C18 26 18 24 18 21" stroke="url(#pt-trunk)" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+  <!-- 一级分叉（subproject） -->
+  <path d="M18 19.5 C14 17.5 11.5 16 9.5 13.5" stroke="#33e0b0" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M18 19.5 C21 17 22.5 14.5 22.5 12" stroke="#33e0b0" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <!-- 二级分叉（process） -->
+  <path d="M9.5 12.5 C8.5 11 7.5 9.5 7 8" stroke="#b07bff" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  <path d="M9.5 12.5 C11 11 12 9.5 12.5 8" stroke="#b07bff" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  <path d="M22.5 11 C24 9.5 25.5 8 27 6.5" stroke="#b07bff" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  <!-- 节点：project 根（粗框） -->
+  <rect x="14.4" y="28.2" width="7.2" height="5.4" rx="1.2" fill="#0b1220" stroke="#4da3ff" stroke-width="1.6"/>
+  <!-- 节点：subproject 中框 -->
+  <rect x="6.8" y="10" width="5.4" height="4.5" rx="1" fill="#0b1220" stroke="#33e0b0" stroke-width="1.4"/>
+  <rect x="19.8" y="8.4" width="5.4" height="4.5" rx="1" fill="#0b1220" stroke="#33e0b0" stroke-width="1.4"/>
+  <!-- 节点：process/task 细框 -->
+  <rect x="4.4" y="4" width="5" height="4" rx="1" fill="#0b1220" stroke="#b07bff" stroke-width="1.3"/>
+  <rect x="10" y="4" width="5" height="4" rx="1" fill="#0b1220" stroke="#b07bff" stroke-width="1.3"/>
+  <rect x="24.2" y="2" width="5" height="4" rx="1" fill="#0b1220" stroke="#67e8f9" stroke-width="1.3"/>
+  <!-- 状态点（task 叶子上） -->
+  <circle cx="26.7" cy="6.5" r="1.1" fill="#ffd166"/>
+</svg>
