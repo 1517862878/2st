@@ -19,7 +19,7 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 ```
 重启 DSH → 设置页出现「**项目书**」面板。
 
-**普通用户**：`pnpm add github:1517862878/2st`（发布后补 tgz 直链）。
+**普通用户**：到 [GitHub Releases](https://github.com/1517862878/2st/releases) 下载最新源码包（如 `dsh-process-tree-2.0.0.tar.gz`），解压后在 DSH 设置 → **插件** → **添加插件** 选择解压目录；或按下方「保持最新状态」用 git clone 方式。
 
 ## 使用
 
