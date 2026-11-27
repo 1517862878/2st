@@ -27,6 +27,9 @@ import {
 } from './persist.js'
 import { validateDocument, validateNode, newDocument, makeId } from './schema.js'
 import { rejectionFor } from './trust.js'
+import { checkPath } from './paths.js'
+import { parseMarkdown } from './markdown.js'
+import { FileWatcher } from './watcher.js'
 
 const AUTH_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
 
@@ -44,9 +47,44 @@ function sendError(res, status, code, message, details) {
  * @param {object} deps - { dataDir, openDoc, getDirectoryPicker } 等宿主提供的依赖。
  *   getDirectoryPicker: () => ctx.directoryPicker 服务（DSH 平台 seam；缺失时 files/pick 返回不可用）
  */
-export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } = {}) {
+export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker, blockedRoots, allowedRoot, watcher } = {}) {
   const registry = new DocumentRegistry()
   const session = new Map() // docId -> { store, persister, path }
+  const sseClients = new Set() // res —— 外部变更实时推送
+
+  // 文件变更 watcher（SSE 数据源；可用外部注入，便于测试）
+  const fsWatcher = watcher ?? new FileWatcher({
+    onChange: ({ path: changedPath }) => broadcastExternalChange(changedPath),
+  })
+
+  function broadcastExternalChange(changedPath) {
+    const payload = `data: ${JSON.stringify({ type: 'external-change', path: changedPath })}\n\n`
+    for (const res of sseClients) {
+      try { res.write(payload) } catch { sseClients.delete(res) }
+    }
+  }
+
+  /** 注册对已打开文档主文件的监听（外部编辑器修改 → SSE 通知客户端）。 */
+  function watchDocumentPath(filePath) {
+    if (!filePath) return
+    fsWatcher.watch(filePath)
+  }
+
+  /** 路径安全统一出口（读/写都过黑名单；写另有工作根沙箱）。 */
+  function safePath(filePath, forbid = 'write', label = '路径') {
+    const r = checkPath(filePath, { blockedRoots, allowedRoot, forbid })
+    if (!r.ok) {
+      const reasons = {
+        'invalid-path': '路径必须是非空字符串',
+        'blocked-segment': '路径包含禁止访问的目录（如 .dsh / 回收站）',
+        'blocked-root': '目标位于受保护根目录，禁止访问',
+        'blocked-name': '目标文件名是插件陪跑文件，禁止作为用户文件',
+        'outside-sandbox': '目标在工作根外，禁止写入',
+      }
+      throw new Error(`${label}不合法: ${reasons[r.reason] ?? '拒绝访问'}`, { cause: { reason: r.reason } })
+    }
+    return r.resolved
+  }
 
   /**
    * 打开/登记文档。files/open 用；内部按 path 去重（第二会话只读）。
@@ -68,6 +106,7 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     const docId = makeId()
     // readOnly 必须进 session entry：handleSave/handleUndoRedo/mutateStore 的只读检查读它
     session.set(docId, { store, persister, path: filePath, readOnly })
+    watchDocumentPath(filePath)
     return { docId, doc, revision: persister.revision, readOnly, existed }
   }
 
@@ -94,7 +133,8 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
       return sendError(res, 400, 'BAD_PATH', 'path 必须是非空字符串')
     }
     try {
-      const opened = openDoc(filePath, { dataDir })
+      const resolved = safePath(filePath, 'read', '文件路径')
+      const opened = openDoc(resolved, { dataDir })
       return sendJson(res, 200, {
         docId: opened.docId,
         doc: opened.doc,
@@ -103,7 +143,7 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
         existed: opened.existed,
       })
     } catch (err) {
-      return sendError(res, 500, 'OPEN_FAILED', err.message)
+      return sendError(res, 400, 'BAD_PATH', err.message)
     }
   }
 
@@ -156,6 +196,7 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
    * 列出目录下 *.json 文件（只读，不递归）。
    * 客户端在「打开」流程里：选目录 → 这里拿文件列表 → 用户点一个 → files/open。
    * 安全：只读目录列表 + 只返回 .json 文件；不进入子目录、不跟随符号链接。
+   * body.ext: 可选扩展名过滤（如 'md'），默认只列 .json。
    */
   function handleFileList(req, res, body) {
     const dir = body?.dir
@@ -164,10 +205,13 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     }
     let target
     try {
-      target = path.resolve(dir)
-    } catch {
-      return sendError(res, 400, 'BAD_DIR', '目录路径无效')
+      target = safePath(dir, 'read', '目录路径')
+    } catch (err) {
+      return sendError(res, 400, 'BAD_DIR', err.message)
     }
+    const ext = typeof body?.ext === 'string' && /^[a-z0-9]{1,6}$/i.test(body.ext)
+      ? '.' + body.ext.toLowerCase()
+      : '.json'
     let entries
     try {
       entries = fs.readdirSync(target, { withFileTypes: true })
@@ -175,15 +219,188 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
       return sendError(res, 404, 'DIR_UNREADABLE', `目录不可读: ${err.message}`, { path: target })
     }
     const files = entries
-      .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.json'))
+      .filter((e) => e.isFile() && !isBlockedFilename(e.name) && e.name.toLowerCase().endsWith(ext))
       .map((e) => ({ name: e.name, path: path.join(target, e.name) }))
       .sort((a, b) => a.name.localeCompare(b.name))
-    sendJson(res, 200, { dir: target, entries: files })
+    sendJson(res, 200, { dir: target, entries: files, ext: ext.slice(1) })
+  }
+
+  /** 受保护文件名判断（陪跑文件/隐藏编排文件不能作为导入目标）。 */
+  function isBlockedFilename(name) {
+    const lower = String(name ?? '').toLowerCase()
+    return lower.startsWith('.') || lower === 'package.json' || lower.endsWith('.bak') || lower.endsWith('.tmp')
+  }
+
+  /**
+   * Markdown 单向导入（M3）：读指定 .md → 解析成新树（快照）。
+   * 原 .md 永不回写；返回 { ok, trees, warnings, meta, sourcePath }。
+   */
+  function handleImportMarkdown(req, res, body) {
+    const filePath = body?.path
+    if (typeof filePath !== 'string' || !filePath) {
+      return sendError(res, 400, 'BAD_PATH', 'path 必须是非空字符串')
+    }
+    if (!filePath.toLowerCase().endsWith('.md')) {
+      return sendError(res, 400, 'NOT_MARKDOWN', '仅支持 .md 文件导入')
+    }
+    let resolved
+    try {
+      resolved = safePath(filePath, 'read', '文件路径')
+    } catch (err) {
+      return sendError(res, 400, 'BAD_PATH', err.message)
+    }
+    let text
+    try {
+      text = fs.readFileSync(resolved, 'utf8')
+    } catch (err) {
+      return sendError(res, 404, 'FILE_UNREADABLE', `无法读取文件: ${err.message}`)
+    }
+    if (Buffer.byteLength(text, 'utf8') > MAX_DOC_BYTES) {
+      return sendError(res, 413, 'TOO_LARGE', `文件超过 ${MAX_DOC_BYTES / 1024 / 1024}MB 上限`)
+    }
+    const { trees, warnings, meta } = parseMarkdown(text, path.basename(resolved, '.md'))
+    return sendJson(res, 200, { ok: true, trees, warnings, meta, sourcePath: resolved })
+  }
+
+  /**
+   * Markdown 导入并落盘为新 JSON 快照（M3 闭环）：
+   * 读 .md → 解析 → 在同目录生成 `<basename>.import.json`（原子写 + 安全校验）→
+   * 返回 savedPath，客户端再 files/open 打开该快照（可继续编辑保存，与原 .md 完全分离）。
+   */
+  async function handleImportMarkdownSave(req, res, body) {
+    const filePath = body?.path
+    if (typeof filePath !== 'string' || !filePath) {
+      return sendError(res, 400, 'BAD_PATH', 'path 必须是非空字符串')
+    }
+    if (!filePath.toLowerCase().endsWith('.md')) {
+      return sendError(res, 400, 'NOT_MARKDOWN', '仅支持 .md 文件导入')
+    }
+    let resolved
+    try {
+      resolved = safePath(filePath, 'read', '文件路径')
+    } catch (err) {
+      return sendError(res, 400, 'BAD_PATH', err.message)
+    }
+    let text
+    try {
+      text = fs.readFileSync(resolved, 'utf8')
+    } catch (err) {
+      return sendError(res, 404, 'FILE_UNREADABLE', `无法读取文件: ${err.message}`)
+    }
+    if (Buffer.byteLength(text, 'utf8') > MAX_DOC_BYTES) {
+      return sendError(res, 413, 'TOO_LARGE', `文件超过 ${MAX_DOC_BYTES / 1024 / 1024}MB 上限`)
+    }
+    const { trees, warnings, meta } = parseMarkdown(text, path.basename(resolved, '.md'))
+    // 落盘目标：同目录 `<basename>.import.json`（覆盖写，安全校验）
+    const dir = path.dirname(resolved)
+    const base = path.basename(resolved, '.md')
+    const target = path.join(dir, `${base}.import.json`)
+    let targetResolved
+    try {
+      targetResolved = safePath(target, 'write', '快照路径')
+    } catch (err) {
+      return sendError(res, 403, 'PATH_FORBIDDEN', err.message)
+    }
+    const doc = newDocument({ title: meta?.title || base, importedFrom: resolved })
+    doc.trees = trees
+    try {
+      // save() 返回 { revision }，抛错才表示失败
+      await new Persister(targetResolved, { dataDir }).save(doc, {})
+    } catch (err) {
+      if (err instanceof FileConflictError) {
+        return sendError(res, 409, err.code.toUpperCase(), err.message, err.details)
+      }
+      return sendError(res, 500, 'SAVE_SNAPSHOT_FAILED', `生成快照失败: ${err.message}`)
+    }
+    return sendJson(res, 200, {
+      ok: true, savedPath: targetResolved, trees, warnings,
+    })
+  }
+
+  /**
+   * 目录扫描生成树（M3）：遍历 dir 下文件名（.json/.md），生成一颗「目录树」。
+   * 深度上限 + 防符号链接环；返回 { ok, tree, warnings, stats }。
+   * 只生成快照（不写盘），客户端预览确认后走 /trees + /nodes 建树。
+   */
+  function handleImportScan(req, res, body) {
+    const dir = body?.dir
+    const maxDepth = Number.isInteger(body?.maxDepth) ? Math.min(Math.max(body.maxDepth, 1), 8) : 4
+    if (typeof dir !== 'string' || !dir) {
+      return sendError(res, 400, 'BAD_DIR', 'dir 必须是非空字符串')
+    }
+    let resolved
+    try {
+      resolved = safePath(dir, 'read', '目录路径')
+    } catch (err) {
+      return sendError(res, 400, 'BAD_DIR', err.message)
+    }
+    const warnings = []
+    const seen = new Set() // realpath 防环
+    let fileCount = 0, dirCount = 0, skipped = 0
+
+    function scanDir(absDir, depth) {
+      let real
+      try { real = fs.realpathSync(absDir) } catch { return [] }
+      if (seen.has(real)) {
+        warnings.push(`检测到符号链接环，已跳过: ${absDir}`)
+        return []
+      }
+      seen.add(real)
+      let entries = []
+      try { entries = fs.readdirSync(absDir, { withFileTypes: true }) } catch { return [] }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      const children = []
+      for (const ent of entries) {
+        const full = path.join(absDir, ent.name)
+        if (isBlockedFilename(ent.name) || ent.name.startsWith('.dsh')) { skipped++; continue }
+        if (depth + 1 > maxDepth) {
+          // 无论文件还是目录，超出上限都截断并提示
+          warnings.push(`深度超过上限 ${maxDepth}，已截断: ${full}`)
+          skipped++
+          continue
+        }
+        if (ent.isDirectory()) {
+          const subs = scanDir(full, depth + 1)
+          if (subs.length) {
+            dirCount++
+            children.push({
+              id: makeId(), type: 'subproject', label: ent.name, children: subs,
+            })
+          }
+        } else if (ent.isFile() && /\.(json|md|txt|mdx)$/i.test(ent.name)) {
+          fileCount++
+          children.push({
+            id: makeId(), type: 'task', label: ent.name,
+            meta: { source: full },
+          })
+        } else {
+          skipped++
+        }
+      }
+      seen.delete(real)
+      return children
+    }
+
+    const tree = {
+      id: makeId(), type: 'project', label: path.basename(resolved) || '目录',
+      children: scanDir(resolved, 0),
+    }
+    return sendJson(res, 200, {
+      ok: true, tree, warnings, stats: { dirs: dirCount, files: fileCount, skipped },
+    })
   }
 
   async function handleSave(req, res, body, entry) {
     if (entry.readOnly) {
       return sendError(res, 403, 'READ_ONLY', '该文档为只读（另一会话已打开）')
+    }
+    // 写路径安全校验：已打开文档的落盘路径（陪跑目录 .autosave/.view 例外由 Persister 内部管理）
+    if (entry.path) {
+      try {
+        safePath(entry.path, 'write', '保存路径')
+      } catch (err) {
+        return sendError(res, 403, 'PATH_FORBIDDEN', err.message)
+      }
     }
     const tree = body?.tree ?? entry.store.getDocumentForSave()
     const expectedRevision = body?.expectedRevision
@@ -259,6 +476,15 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     if (routePath === '/files/list' && method === 'POST') {
       return handleFileList(req, res, body)
     }
+    if (routePath === '/import/markdown' && method === 'POST') {
+      return handleImportMarkdown(req, res, body)
+    }
+    if (routePath === '/import/markdown-save' && method === 'POST') {
+      return handleImportMarkdownSave(req, res, body)
+    }
+    if (routePath === '/import/scan' && method === 'POST') {
+      return handleImportScan(req, res, body)
+    }
 
     // /docs/:docId (PUT=save)
     const saveMatch = routePath.match(/^\/docs\/([^/]+)$/)
@@ -280,6 +506,19 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
       const entry = docContext(req, { docId: redoMatch[1] }, res)
       if (!entry) return true
       return handleUndoRedo(entry, 'redo', res)
+    }
+
+    // /docs/:docId/external-check (POST) —— 轮询兜底：检测外部编辑（SSE 不可用时）
+    const extCheckMatch = routePath.match(/^\/docs\/([^/]+)\/external-check$/)
+    if (extCheckMatch && method === 'POST') {
+      const entry = docContext(req, { docId: extCheckMatch[1] }, res)
+      if (!entry) return true
+      try {
+        const changed = entry.persister.detectExternalChange()
+        return sendJson(res, 200, { changed: !!changed, path: entry.path })
+      } catch (err) {
+        return sendError(res, 500, 'CHECK_FAILED', err.message)
+      }
     }
 
     // /trees (POST) —— 新增顶层根树（空文档建根）
@@ -352,6 +591,28 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker } =
     if (rejection !== undefined) {
       res.writeHead(rejection, { 'content-type': 'text/plain; charset=utf-8' })
       res.end(rejection === 401 ? 'unauthorized' : rejection === 503 ? 'admission unavailable' : 'forbidden')
+      return
+    }
+
+    // SSE：外部文件变更实时推送（GET /events，长连接）
+    if (routePath === '/events' && method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      res.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`)
+      sseClients.add(res)
+      const ping = setInterval(() => {
+        try { res.write(`: ping\n\n`) } catch { /* 已关闭 */ }
+      }, 15000)
+      ping.unref?.()
+      req.on('close', () => {
+        clearInterval(ping)
+        sseClients.delete(res)
+        try { res.end() } catch { /* ignore */ }
+      })
       return
     }
 

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  computeLayout, branchPath, pathCommands, styleFor, hitTest,
+  computeLayout, branchPath, pathCommands, styleFor, hitTest, visibleNodes,
   TYPES, STATUSES, NODE_W, NODE_H, V_GAP, PAD,
 } from '../layout.js'
 
@@ -141,4 +141,89 @@ test('hitTest: 重叠时最深层优先', () => {
   ])
   const hit = hitTest({ nodes }, 100, 105)
   assert.equal(hit.id, 'c')
+})
+
+// ── M2：线性布局 + byDepth + 视口裁剪 ──────────────────────────────
+test('M2: computeLayout 返回 byDepth 与 xSorted 索引', () => {
+  const layout = computeLayout(sampleTrees())
+  assert.equal(layout.nodes.size, 4)
+  assert.ok(layout.byDepth instanceof Map)
+  assert.deepEqual(layout.byDepth.get(0), ['root'])
+  assert.equal(layout.byDepth.get(1).length, 2)
+  assert.deepEqual(layout.byDepth.get(2), ['a1'])
+  assert.ok(Array.isArray(layout.xSorted))
+  assert.equal(layout.xSorted.length, 4)
+  // xSorted 按右界升序
+  const rights = layout.xSorted.map((id) => layout.nodes.get(id).x + layout.nodes.get(id).w / 2)
+  const sorted = [...rights].sort((a, b) => a - b)
+  assert.deepEqual(rights, sorted)
+})
+
+test('M2: 大而深的树仍正确（线性化不破坏坐标）', () => {
+  // 深链：root -> a -> b -> c，测 byDepth 深度与节点数
+  const trees = [{
+    id: 'root', type: 'project', label: 'R', children: [
+      { id: 'a', type: 'subproject', label: 'A', children: [
+        { id: 'b', type: 'process', label: 'B', children: [
+          { id: 'c', type: 'task', label: 'C' },
+        ] },
+      ] },
+    ],
+  }]
+  const layout = computeLayout(trees)
+  assert.equal(layout.nodes.size, 4)
+  assert.equal(layout.byDepth.get(0)[0], 'root')
+  assert.equal(layout.byDepth.get(3)[0], 'c')
+  const c = layout.nodes.get('c')
+  assert.ok(c.y > layout.nodes.get('b').y)
+  assert.ok(layout.nodes.get('a1') === undefined) // 无此节点，防误判
+})
+
+test('M2: 折叠后 byDepth/xSorted 一致（子树被裁剪）', () => {
+  const layout = computeLayout(sampleTrees(), { a: true })
+  assert.equal(layout.nodes.has('a1'), false)
+  assert.equal(layout.byDepth.get(2), undefined)
+  assert.equal(layout.xSorted.length, 3)
+})
+
+test('M2: hitTest 深度桶与线性结果一致（多深嵌套）', () => {
+  // 构造 parent 和 child 重叠，byDepth 应命中更深的子
+  const layout = computeLayout(sampleTrees())
+  // 命中子 a1 的节点中心
+  const hit = hitTest(layout, layout.nodes.get('a1').x, layout.nodes.get('a1').y)
+  assert.equal(hit.id, 'a1')
+  // 命中根
+  const hitRoot = hitTest(layout, layout.nodes.get('root').x, layout.nodes.get('root').y)
+  assert.equal(hitRoot.id, 'root')
+})
+
+test('M2: visibleNodes 只返回视口内节点', () => {
+  const layout = computeLayout(sampleTrees())
+  const root = layout.nodes.get('root')
+  // 视口覆盖整个布局 → 全部可见
+  const all = visibleNodes(layout, { x: 0, y: 0, width: layout.width, height: layout.height })
+  assert.equal(all.nodes.size, 4)
+  assert.equal(all.anyOutside, false)
+  // 视口只覆盖 root 一格 → 只它可见（其余在 y 之外）
+  const view = { x: root.x - root.w / 2 - 10, y: root.y - root.h / 2 - 10, width: root.w + 20, height: root.h + 20 }
+  const one = visibleNodes(layout, view)
+  assert.ok(one.nodes.size >= 1)
+  assert.equal(one.nodes.has('root'), true)
+  assert.equal(one.visibleCount <= 4, true)
+})
+
+test('M2: visibleNodes 交叉视口按 xSorted 二分起点', () => {
+  const trees = []
+  for (let i = 0; i < 20; i++) {
+    trees.push({ id: 'n' + i, type: 'project', label: 'N' + i, children: [] })
+  }
+  const layout = computeLayout(trees)
+  // 只给 x 中部一个窗口 → 返回窗口内的节点
+  const vx = layout.width / 2
+  const view = { x: vx - 100, y: 0, width: 200, height: layout.height }
+  const got = visibleNodes(layout, view)
+  assert.ok(got.nodes.size >= 1 && got.nodes.size <= 4) // 150 宽节点在 200 窗口内最多 2-3 个
+  // 全在外部：视口在布局右侧之外
+  const outside = visibleNodes(layout, { x: layout.width + 500, y: 0, width: 50, height: 50 })
+  assert.equal(outside.nodes.size, 0)
 })

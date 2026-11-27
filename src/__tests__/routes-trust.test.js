@@ -67,8 +67,11 @@ test('trust: connectionAdmissionView 延迟绑定', () => {
 })
 
 // ── routes：webServer handler（最小模拟器）────────────────────────
+// 注入 no-op watcher：测试环境不真正 fs.watch（避免 EPERM 异步泄漏）
+const noopWatcher = { watch: () => false, unwatch: () => {}, close: () => {} }
+
 function createMockServer(deps = {}) {
-  const routes = createApiRoutes({ dataDir: os.tmpdir(), ...deps })
+  const routes = createApiRoutes({ dataDir: os.tmpdir(), watcher: noopWatcher, ...deps })
   return async function request(method, pathname, body) {
     return new Promise((resolve) => {
       const res = {
@@ -120,6 +123,172 @@ test('routes: files/open 打开文档（正常 CRLF 文件）', async () => {
 test('routes: files/open 缺失 path -> 400', async () => {
   const r = await createMockServer()('POST', '/api/process-tree/files/open', {})
   assert.equal(r.status, 400)
+})
+
+// ── 路径安全（M3-P0）：黑名单 + 工作根沙箱接入路由 ────────────────
+test('routes: files/open 拒绝 .dsh 段路径 -> 400', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/open', { path: 'C:/Users/maodan/.dsh/profiles/desktop/x.json' })
+  assert.equal(r.status, 400)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.error.code, 'BAD_PATH')
+})
+
+test('routes: files/open 拒绝受保护根目录 -> 400', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/open', { path: 'C:/Windows/System32/x.json' })
+  assert.equal(r.status, 400)
+  assert.equal(JSON.parse(r.body).error.code, 'BAD_PATH')
+})
+
+test('routes: files/open 拒绝插件陪跑文件名 -> 400', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/open', { path: 'D:/x/.autosave.json' })
+  assert.equal(r.status, 400)
+  assert.equal(JSON.parse(r.body).error.code, 'BAD_PATH')
+})
+
+test('routes: files/list 拒绝 .dsh 段目录 -> 400', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/list', { dir: 'C:/Users/maodan/.dsh' })
+  assert.equal(r.status, 400)
+  assert.equal(JSON.parse(r.body).error.code, 'BAD_DIR')
+})
+
+test('routes: 保存到工作根外 -> 403 PATH_FORBIDDEN', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-sb-'))
+  // 沙箱外：另一个临时目录下的文件（os.tmpdir() 本身在 dir 外）
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-out-'))
+  const outside = path.join(outsideDir, 'outside.json')
+  fs.writeFileSync(outside, JSON.stringify(newDocument({ title: 'x' })), 'utf8')
+  // 工作根沙箱：写只能落在 dir 内
+  const req = await createMockServer({ allowedRoot: dir })
+  const opened = await req('POST', '/api/process-tree/files/open', { path: outside })
+  assert.equal(opened.status, 200)
+  const { docId } = JSON.parse(opened.body)
+  const doc = newDocument({ title: '保存' })
+  doc.trees = [{ id: 'r', type: 'project', label: 'A', children: [] }]
+  const save = await req('PUT', `/api/process-tree/docs/${docId}`, { tree: doc, expectedRevision: 1 })
+  assert.equal(save.status, 403)
+  assert.equal(JSON.parse(save.body).error.code, 'PATH_FORBIDDEN')
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.rmSync(outsideDir, { recursive: true, force: true })
+})
+
+test('routes: 保存到工作根内 -> 200', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-sb2-'))
+  const inside = path.join(dir, 'ok.json')
+  fs.writeFileSync(inside, JSON.stringify(newDocument({ title: 'x' })), 'utf8')
+  const req = await createMockServer({ allowedRoot: dir })
+  const opened = await req('POST', '/api/process-tree/files/open', { path: inside })
+  const { docId } = JSON.parse(opened.body)
+  const doc = newDocument({ title: '保存' })
+  doc.trees = [{ id: 'r', type: 'project', label: 'A', children: [] }]
+  const save = await req('PUT', `/api/process-tree/docs/${docId}`, { tree: doc, expectedRevision: 1 })
+  assert.equal(save.status, 200)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// ── M3：Markdown 导入 + 目录扫描 ─────────────────────────────────
+test('routes: import/markdown 解析 .md 生成树', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-md-'))
+  const file = path.join(dir, 'plan.md')
+  fs.writeFileSync(file, '# 计划\n## 分项\n- [x] 任务A\n- [ ] 任务B <!-- pt:id="keep" -->\n', 'utf8')
+  const r = await createMockServer()('POST', '/api/process-tree/import/markdown', { path: file })
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.ok, true)
+  assert.equal(payload.trees.length, 1)
+  assert.equal(payload.trees[0].label, '计划')
+  const sub = payload.trees[0].children[0]
+  assert.equal(sub.label, '分项')
+  assert.equal(sub.children[0].status, 'done')
+  assert.equal(sub.children[1].id, 'keep')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('routes: import/markdown 拒绝非 .md / 黑名单路径', async () => {
+  const r1 = await createMockServer()('POST', '/api/process-tree/import/markdown', { path: 'D:/x/plan.txt' })
+  assert.equal(r1.status, 400)
+  assert.equal(JSON.parse(r1.body).error.code, 'NOT_MARKDOWN')
+  const r2 = await createMockServer()('POST', '/api/process-tree/import/markdown', { path: 'C:/Users/x/.dsh/a.md' })
+  assert.equal(r2.status, 400)
+  assert.equal(JSON.parse(r2.body).error.code, 'BAD_PATH')
+})
+
+test('routes: import/markdown-save 生成快照并落盘', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-mdsave-'))
+  const file = path.join(dir, 'plan.md')
+  fs.writeFileSync(file, '# 计划\n## 分项\n- [x] 任务A\n', 'utf8')
+  const r = await createMockServer()('POST', '/api/process-tree/import/markdown-save', { path: file })
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.ok, true)
+  assert.ok(payload.savedPath.endsWith('plan.import.json'))
+  // 快照已落盘且可解析
+  const saved = JSON.parse(fs.readFileSync(payload.savedPath, 'utf8'))
+  assert.equal(saved.trees.length, 1)
+  assert.equal(saved.trees[0].label, '计划')
+  assert.equal(saved.meta.importedFrom, file)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('routes: import/markdown-save 拒绝写入黑名单/沙箱外', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-mdsave2-'))
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-mdsave-out-'))
+  const file = path.join(outsideDir, 'plan.md')
+  fs.writeFileSync(file, '# 计划\n', 'utf8')
+  // 工作根沙箱=dir：快照目标在 dir 外 → 403
+  const req = await createMockServer({ allowedRoot: dir })
+  const r = await req('POST', '/api/process-tree/import/markdown-save', { path: file })
+  assert.equal(r.status, 403)
+  assert.equal(JSON.parse(r.body).error.code, 'PATH_FORBIDDEN')
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.rmSync(outsideDir, { recursive: true, force: true })
+})
+
+test('routes: import/markdown 文件不存在 -> 404', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-md2-'))
+  const r = await createMockServer()('POST', '/api/process-tree/import/markdown', { path: path.join(dir, 'nope.md') })
+  assert.equal(r.status, 404)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('routes: import/scan 目录扫描生成树（防环/深度上限）', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-scan-'))
+  fs.mkdirSync(path.join(dir, 'src'))
+  fs.writeFileSync(path.join(dir, 'src', 'a.js'), 'x', 'utf8')
+  fs.writeFileSync(path.join(dir, 'src', 'b.md'), '# b', 'utf8')
+  fs.writeFileSync(path.join(dir, 'c.json'), '{}', 'utf8')
+  fs.mkdirSync(path.join(dir, 'empty'))
+  // 深度 1 上限：src 深度到 1 后其内容不展开 → src 不会出现在树里（为空目录跳过）？
+  // 实际：src 是 depth0 的子目录，depth+1=1 不超限，但 src 的文件 depth+1=2 超限被截断，
+  // 此时 src 无子节点 → 整个 src 节点不出现（空子树剪枝）
+  const r = await createMockServer()('POST', '/api/process-tree/import/scan', { dir, maxDepth: 1 })
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.ok, true)
+  const tree = payload.tree
+  assert.equal(tree.type, 'project')
+  assert.equal(tree.label, path.basename(dir))
+  // src 有文件但深度截断 → 空子树不进入树
+  assert.equal(tree.children.some((c) => c.label === 'src'), false)
+  // 顶层的 c.json 是 depth0 的文件 → 保留为 task
+  assert.ok(tree.children.some((c) => c.label === 'c.json'))
+  assert.ok(payload.warnings.length > 0)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('routes: import/scan 常规目录生成完整树', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pt-scan2-'))
+  fs.mkdirSync(path.join(dir, 'docs'))
+  fs.writeFileSync(path.join(dir, 'docs', 'readme.md'), '# r', 'utf8')
+  fs.writeFileSync(path.join(dir, 'top.json'), '{}', 'utf8')
+  const r = await createMockServer()('POST', '/api/process-tree/import/scan', { dir, maxDepth: 3 })
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  const docs = payload.tree.children.find((c) => c.label === 'docs')
+  assert.ok(docs)
+  assert.equal(docs.type, 'subproject')
+  assert.ok(docs.children.some((c) => c.label === 'readme.md' && c.type === 'task'))
+  assert.ok(payload.tree.children.some((c) => c.label === 'top.json' && c.meta?.source))
+  fs.rmSync(dir, { recursive: true, force: true })
 })
 
 test('routes: files/new 返回空文档', async () => {

@@ -36,26 +36,42 @@ window.__ModuleLoader__.load({
     const DASH = { a: [], b: [6, 4], c: [2, 5], d: [12, 6] }
 
     // ── 纯函数渲染引擎（同构 src/layout.js）──────────────────────
-    function measure(node, viewCollapsed) {
-      if (!node?.children?.length || viewCollapsed[node.id]) return 1
-      return node.children.reduce((s, c) => s + measure(c, viewCollapsed), 0)
+    function measure(node, viewCollapsed, memoW) {
+      if (!node || typeof node !== 'object') return 1
+      if (memoW.has(node.id)) return memoW.get(node.id)
+      const children = Array.isArray(node.children) ? node.children : []
+      let w
+      if (!children.length || viewCollapsed[node.id]) w = 1
+      else {
+        w = 0
+        for (const c of children) w += measure(c, viewCollapsed, memoW)
+      }
+      memoW.set(node.id, w)
+      return w
     }
 
+    // 单趟 O(N) 布局：宽度 memo 化 + 前序定位 + 深度桶/二分索引
     function computeLayout(trees, view) {
       const nodes = new Map()
+      const byDepth = new Map()
+      const memoW = new Map()
+      const collapsed = view || {}
       let maxDepth = 0, totalWidth = 0
       function place(node, x0, x1, depth, parent) {
-        const w = measure(node, view)
+        const w = Math.max(measure(node, collapsed, memoW), 1)
         const x = x0 + (x1 - x0) / 2
         const y = PAD + depth * (NODE_H + V_GAP)
         nodes.set(node.id, { x, y, w: NODE_W, h: NODE_H, depth, node, parent })
-        maxDepth = Math.max(maxDepth, depth)
-        if (node.children?.length && !view[node.id]) {
-          const totalW = Math.max(w, 1)
-          const step = (x1 - x0) / totalW
+        let bucket = byDepth.get(depth)
+        if (!bucket) byDepth.set(depth, (bucket = []))
+        bucket.push(node.id)
+        if (depth > maxDepth) maxDepth = depth
+        const children = Array.isArray(node.children) ? node.children : []
+        if (children.length && !collapsed[node.id]) {
+          const step = (x1 - x0) / w
           let cx = x0
-          for (const child of node.children) {
-            const cw = measure(child, view)
+          for (const child of children) {
+            const cw = Math.max(measure(child, collapsed, memoW), 1)
             const chX0 = cx; cx += cw * step
             place(child, chX0, cx, depth + 1, node)
           }
@@ -63,10 +79,10 @@ window.__ModuleLoader__.load({
       }
       const roots = Array.isArray(trees) ? trees : []
       if (roots.length) {
-        totalWidth = roots.reduce((s, t) => s + measure(t, view), 0)
+        totalWidth = roots.reduce((s, t) => s + measure(t, collapsed, memoW), 0)
         let cursor = 0
         for (const tree of roots) {
-          const tw = measure(tree, view)
+          const tw = measure(tree, collapsed, memoW)
           const x0 = PAD + cursor * (NODE_W + H_GAP)
           cursor += tw + H_GAP / NODE_W
           place(tree, x0, x0 + tw * NODE_W, 0, null)
@@ -74,7 +90,44 @@ window.__ModuleLoader__.load({
       }
       const width = Math.max(PAD * 2, totalWidth * NODE_W + (roots.length - 1) * H_GAP + PAD * 2)
       const height = PAD * 2 + (maxDepth + 1) * NODE_H + maxDepth * V_GAP
-      return { nodes, width, height }
+
+      const xSorted = [...nodes.entries()]
+        .map(([id, n]) => [id, n.x + n.w / 2])
+        .sort((a, b) => a[1] - b[1])
+        .map(([id]) => id)
+
+      const byDepthSorted = new Map()
+      for (const [d, ids] of byDepth) {
+        byDepthSorted.set(d, ids.slice().sort((a, b) => nodes.get(a).x - nodes.get(b).x))
+      }
+      return { nodes, byDepth, byDepthSorted, xSorted, width, height }
+    }
+
+    // 视口裁剪：只枚举世界坐标视口内（含外扩）的节点；二分起点 O(logN + k)
+    function visibleNodes(layout, viewport, pad) {
+      const out = new Map()
+      const vx0 = viewport.x - pad, vy0 = viewport.y - pad
+      const vx1 = viewport.x + viewport.width + pad, vy1 = viewport.y + viewport.height + pad
+      const ids = layout.xSorted
+      const nodes = layout.nodes
+      const half = NODE_W / 2
+      let lo = 0, hi = ids.length
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1
+        const n = nodes.get(ids[mid])
+        if (n.x + half < vx0) lo = mid + 1
+        else hi = mid
+      }
+      let visibleCount = 0
+      for (let i = lo; i < ids.length; i++) {
+        const id = ids[i]
+        const n = nodes.get(id)
+        if (n.x - half > vx1) break
+        if (n.y + n.h / 2 < vy0 || n.y - n.h / 2 > vy1) continue
+        out.set(id, n)
+        visibleCount++
+      }
+      return { nodes: out, visibleCount }
     }
 
     function styleFor(node, theme, status) {
@@ -95,9 +148,33 @@ window.__ModuleLoader__.load({
       return `rgb(${mix(parseInt(m.slice(0, 2), 16))}, ${mix(parseInt(m.slice(2, 4), 16))}, ${mix(parseInt(m.slice(4, 6), 16))})`
     }
 
+    // 深度桶 + 二分命中（同层 x 区间互不重叠、y 相同 → O(log 桶宽)）
     function hitTest(layout, px, py, pad) {
+      const sorted = layout?.byDepthSorted
+      if (sorted && sorted.size) {
+        const depths = [...sorted.keys()].sort((a, b) => b - a)
+        const nodes = layout.nodes
+        for (const d of depths) {
+          const bucket = sorted.get(d)
+          let lo = 0, hi = bucket.length
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            const n = nodes.get(bucket[mid])
+            if (n.x + n.w / 2 < px - pad) lo = mid + 1
+            else hi = mid
+          }
+          for (let i = lo; i < bucket.length; i++) {
+            const n = nodes.get(bucket[i])
+            if (n.x - n.w / 2 > px + pad) break
+            if (py >= n.y - n.h / 2 - pad && py <= n.y + n.h / 2 + pad) {
+              return { id: bucket[i], node: n }
+            }
+          }
+        }
+        return null
+      }
       let hit = null
-      for (const [id, n] of layout.nodes) {
+      for (const [id, n] of layout?.nodes ?? []) {
         if (px >= n.x - n.w / 2 - pad && px <= n.x + n.w / 2 + pad &&
             py >= n.y - n.h / 2 - pad && py <= n.y + n.h / 2 + pad) {
           if (!hit || n.depth >= hit.node.depth) hit = { id, node: n }
@@ -107,6 +184,65 @@ window.__ModuleLoader__.load({
     }
 
     // ── 组件 ─────────────────────────────────────────────────────
+    // M3 多语言：面板内文案字典（zh/en）
+    const I18N = {
+      zh: {
+        open: '打开…', new: '新建', add: '添加', save: '保存', undo: '撤销', redo: '重做',
+        help: '帮助', themeTech: '科技风', themeNeon: '霓虹', status: '状态',
+        nodes: '节点', unsaved: '●未保存', pickerTitle: '选择工作目录',
+        pickerBusy: '正在打开系统目录选择器…', pickerEmpty: '该目录下暂无文件',
+        pickerHint: '选择目录后列出其中的文件；点击即打开（编辑后「保存」回写原文件）。',
+        editDone: '完成', editPlaceholder: '输入新名称…',
+        helpTitle: '项目书 · 快速上手', helpIntro: '把「项目 → 分项 → 进程」画成发光枝干树，像看思维导图一样管理你的项目计划。',
+        help1: '① 开始', help1b: ' — 点「新建」建空白项目书；或点「打开…」选一个已有的结构文件（.json）',
+        help2: '② 添加', help2b: ' — 选中节点后点「添加」给它加子节点；空白文档点「添加」自动创建「项目」根',
+        help3: '③ 改名', help3b: ' — 双击任意节点直接输入新名称，回车完成',
+        help4: '④ 拖拽', help4b: ' — 按住节点拖到另一个节点：中间=挂为子节点（绿色框），上/下=排在它前/后（蓝色线）',
+        help5: '⑤ 删除', help5b: ' — 选中后点红色「删除」按钮（可撤销）',
+        help6: '⑥ 撤销/保存', help6b: ' — 工具栏「撤销/重做」随时后悔；「保存」写回原文件（换行缩进原样保留）',
+        helpColors: '状态颜色：', helpColors2: ' — 节点上的彩色圆点。',
+        helpJson: '数据格式（JSON）：', helpTip: '提示：所有编辑先落在内存，点「保存」才写盘；意外关闭可从 .autosave.json 恢复。',
+        delete: '删除', deleteLabel: (l) => `删除「${l}」`,
+        emptyTitle: '空项目书 — 点「添加」创建第一个项目，或点「打开…」选择已有文件',
+        emptyBtn: '＋ 创建项目根', helpBottom: '双击节点改名 ｜ 单击选中 ｜ 折叠按钮收起 ｜ 保存回写主文件',
+        pathPlaceholder: '直接输入 JSON 文件完整路径后回车打开',
+        connOk: 'Host 已连接', connFail: 'Host 未响应',
+        importMd: '导入 MD', importScan: '扫描目录', langLabel: 'EN',
+        impTitle: '导入', impFrom: '从 Markdown 导入（生成新 JSON 快照，原 .md 不回写）',
+        impScanTitle: '扫描目录生成树', impScanHint: '选择目录后将列出其下结构，确认后生成项目树（仅快照，不写盘）',
+        impConfirm: '确认导入', impCancel: '取消', impWarn: '导入提示',
+        impReplaceConfirm: 'Markdown 导入将生成新快照文件并替换当前画布内容，确定继续？',
+        impCancelled: '已取消导入',
+      },
+      en: {
+        open: 'Open…', new: 'New', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
+        help: 'Help', themeTech: 'Tech', themeNeon: 'Neon', status: 'Status',
+        nodes: 'nodes', unsaved: '●unsaved', pickerTitle: 'Choose directory',
+        pickerBusy: 'Opening system directory picker…', pickerEmpty: 'No files here',
+        pickerHint: 'Choose a directory; click a file to open (Save writes back to the original file).',
+        editDone: 'Done', editPlaceholder: 'Type a new name…',
+        helpTitle: 'ProjectBook · Quick start', helpIntro: 'Render “Project → Subproject → Process” as a glowing branch tree, like a mind map for your project plan.',
+        help1: '① Start', help1b: ' — “New” creates a blank book; “Open…” picks an existing structure file (.json)',
+        help2: '② Add', help2b: ' — select a node then “Add” gives it a child; on a blank doc “Add” creates a Project root',
+        help3: '③ Rename', help3b: ' — double-click any node and type a new name, Enter to confirm',
+        help4: '④ Drag', help4b: ' — hold a node and drop on another: center = child (green box), top/bottom = before/after (blue line)',
+        help5: '⑤ Delete', help5b: ' — select then click the red “Delete” button (undoable)',
+        help6: '⑥ Undo/Save', help6b: ' — Undo/Redo anytime; “Save” writes back to the original file (newlines/indent preserved)',
+        helpColors: 'Status colors: ', helpColors2: ' — colored dots on nodes.',
+        helpJson: 'Data format (JSON):', helpTip: 'All edits live in memory until “Save”; after a crash, recover from .autosave.json.',
+        delete: 'Delete', deleteLabel: (l) => `Delete “${l}”`,
+        emptyTitle: 'Empty book — “Add” creates the first project, or “Open…” picks an existing file',
+        emptyBtn: '＋ Create project root', helpBottom: 'Double-click to rename ｜ Click to select ｜ Fold to collapse ｜ Save writes back',
+        pathPlaceholder: 'Enter full path of a JSON file, then Enter',
+        connOk: 'Host connected', connFail: 'Host unreachable',
+        importMd: 'Import MD', importScan: 'Scan Dir', langLabel: '中文',
+        impTitle: 'Import', impFrom: 'Import from Markdown (creates a new JSON snapshot; the .md is never written back)',
+        impScanTitle: 'Scan directory to tree', impScanHint: 'Pick a directory; its structure is listed for confirmation, then a project tree is generated (snapshot only)',
+        impConfirm: 'Confirm import', impCancel: 'Cancel', impWarn: 'Import notes',
+        impReplaceConfirm: 'Importing Markdown creates a new snapshot file and replaces the current canvas. Continue?',
+        impCancelled: 'Import cancelled',
+      },
+    }
     function ProcessTreePanel() {
       const staticRef = useRef(null)
       const animRef = useRef(null)
@@ -138,11 +274,26 @@ window.__ModuleLoader__.load({
       const [pickerBusy, setPickerBusy] = useState(false)
       const [pathDraft, setPathDraft] = useState('')       // 兜底路径输入
       const [helpOpen, setHelpOpen] = useState(false)     // 操作指南浮层
+      const [lang, setLang] = useState(() => {
+        try { return (navigator.language || 'zh').toLowerCase().startsWith('zh') ? 'zh' : 'en' } catch { return 'zh' }
+      })
+      const t = I18N[lang] || I18N.zh
+      const [importOpen, setImportOpen] = useState(false)
+      const [importMode, setImportMode] = useState('md')
+      const [importCandidates, setImportCandidates] = useState([])
+      const [scanOpen, setScanOpen] = useState(false)
+      const [scanPreview, setScanPreview] = useState(null)
+      const [scanWarnings, setScanWarnings] = useState([])
+      const docIdRef = useRef(null)                       // 与 docId 同步，供导入替换时清空
       const storeRef = useRef(null)   // 内存树（编辑状态）
       const regRef = useRef(null)     // { docId, revision }
       const layoutRef = useRef({ nodes: new Map(), width: 0, height: 0 })
       const viewportRef = useRef({ ox: 0, oy: 0 })
       const dirtyRef = useRef(false)
+      const labelCacheRef = useRef(null)   // label 离屏纹理缓存（主题切换才清）
+      const lastLabelKeyRef = useRef('')   // 缓存键（theme）
+      const animDirtyRef = useRef(false)   // 动画层是否有待清空/已绘制内容
+      const panRafRef = useRef(0)          // 滚轮平移合并重绘（60fps coalesce）
 
       // API 基址
       const apiBase = useMemo(() => {
@@ -150,15 +301,16 @@ window.__ModuleLoader__.load({
         catch { return '/api/process-tree/' }
       }, [])
 
-      const notify = (msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }
+      const notify = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }, [])
 
-      // 画布绘制（静态层）
+      // 画布绘制（静态层）——M2：视口裁剪 + label 离屏缓存
       const drawStatic = useCallback(() => {
         const canvas = staticRef.current
         if (!canvas || !doc) return
         const ctx = canvas.getContext('2d')
         const t = THEMES[theme] || THEMES.tech
-        const { width, height, nodes } = layoutRef.current
+        const layout = layoutRef.current
+        const { width, height } = layout
         const dpr = window.devicePixelRatio || 1
         const cw = canvas.clientWidth || width
         const ch = canvas.clientHeight || height
@@ -175,19 +327,54 @@ window.__ModuleLoader__.load({
         ctx.translate(ox, oy)
         ctx.scale(scale, scale)
 
-        // 网格背景
+        // 只画视口内可见节点（世界坐标视口），外扩 2 节点余量
+        const viewport = {
+          x: -ox / scale, y: -oy / scale,
+          width: cw / scale, height: ch / scale,
+        }
+        const vis = visibleNodes(layout, viewport, NODE_W) // 外扩一节点宽度防裁剪抖动
+        const visNodes = vis.nodes
+
+        // 网格背景（限定视口范围，不铺全画布）
         ctx.strokeStyle = 'rgba(80,140,220,0.06)'
         ctx.lineWidth = 1
-        const step = 32
-        for (let gx = 0; gx < width; gx += step) {
-          ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, height); ctx.stroke()
+        const gridStep = 32
+        const gx0 = Math.max(0, Math.floor(viewport.x / gridStep) * gridStep)
+        const gx1 = Math.min(width, viewport.x + viewport.width + gridStep)
+        const gy0 = Math.max(0, Math.floor(viewport.y / gridStep) * gridStep)
+        const gy1 = Math.min(height, viewport.y + viewport.height + gridStep)
+        for (let gx = gx0; gx <= gx1; gx += gridStep) {
+          ctx.beginPath(); ctx.moveTo(gx, gy0); ctx.lineTo(gx, gy1); ctx.stroke()
         }
-        for (let gy = 0; gy < height; gy += step) {
-          ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(width, gy); ctx.stroke()
+        for (let gy = gy0; gy <= gy1; gy += gridStep) {
+          ctx.beginPath(); ctx.moveTo(gx0, gy); ctx.lineTo(gx1, gy); ctx.stroke()
         }
 
-        // 枝干（每个子节点一条独立曲线）
-        for (const [id, n] of nodes) {
+        // label 离屏缓存（按 主题+节点内容 复用；滚动时避免每帧 fillText）
+        if (!labelCacheRef.current) labelCacheRef.current = new Map()
+        const labelCache = labelCacheRef.current
+        if (lastLabelKeyRef.current !== theme) { labelCache.clear(); lastLabelKeyRef.current = theme }
+        const getLabel = (id, text, color) => {
+          const key = `${id}|${text}|${color}`
+          let img = labelCache.get(key)
+          if (!img) {
+            const off = document.createElement('canvas')
+            off.width = Math.max(1, Math.ceil(NODE_W - 12))
+            off.height = Math.max(1, NODE_H)
+            const octx = off.getContext('2d')
+            octx.font = '12px system-ui, sans-serif'
+            octx.fillStyle = color
+            octx.textBaseline = 'middle'
+            octx.fillText(truncate(text, 20), 0, off.height / 2, off.width)
+            img = off
+            labelCache.set(key, img)
+            if (labelCache.size > 6000) labelCache.clear() // 防无限增长
+          }
+          return img
+        }
+
+        // 枝干（每个可见子节点一条独立曲线）
+        for (const [id, n] of visNodes) {
           if (!n.parent) continue
           const st = styleFor(n.node, theme)
           ctx.strokeStyle = st.color
@@ -204,8 +391,8 @@ window.__ModuleLoader__.load({
         }
 
         // 发光（选中/危险）
-        if (selected && nodes.has(selected)) {
-          const sn = nodes.get(selected).node
+        if (selected && visNodes.has(selected)) {
+          const sn = visNodes.get(selected).node
           const st = styleFor(sn, theme)
           ctx.shadowColor = st.color
           ctx.shadowBlur = 18
@@ -215,8 +402,8 @@ window.__ModuleLoader__.load({
           ctx.shadowBlur = 0
         }
 
-        // 节点（圆角矩形 + 标签）
-        for (const [id, n] of nodes) {
+        // 节点（圆角矩形 + 标签）——只画可见
+        for (const [id, n] of visNodes) {
           const st = styleFor(n.node, theme)
           const isHover = hoverId === id
           const isSel = selected === id
@@ -234,32 +421,24 @@ window.__ModuleLoader__.load({
             ctx.beginPath(); ctx.arc(x + 8, y + n.h / 2, 4, 0, Math.PI * 2); ctx.fill()
           }
 
-          // 标签
-          ctx.fillStyle = st.t.label
-          ctx.font = '12px system-ui, sans-serif'
-          ctx.textBaseline = 'middle'
+          // 标签（离屏纹理）
           const label = String(n.node.label || '')
-          ctx.fillText(truncate(label, 20), x + 18, y + n.h / 2, n.w - 24)
+          ctx.drawImage(getLabel(id, label, st.t.label), x + 18, y, NODE_W - 24, NODE_H)
 
           // 折叠按钮（有子节点时）
-          if (n.node.children?.length && !view[n.node.id]) {
+          if (n.node.children?.length) {
             ctx.fillStyle = st.t.dimLabel
             ctx.font = '10px system-ui'
             ctx.textAlign = 'right'
-            ctx.fillText('−', x + n.w - 10, y + n.h / 2 + 1)
-            ctx.textAlign = 'left'
-          } else if (n.node.children?.length) {
-            ctx.fillStyle = st.t.dimLabel
-            ctx.font = '10px system-ui'
-            ctx.textAlign = 'right'
-            ctx.fillText('+', x + n.w - 10, y + n.h / 2 + 1)
+            ctx.fillText(view[n.node.id] ? '+' : '−', x + n.w - 10, y + n.h / 2 + 1)
             ctx.textAlign = 'left'
           }
         }
 
         // 拖拽落点高亮（挂父=绿框 / 排序=蓝线）与幽灵节点
+        const layoutNodes = layout.nodes
         if (dragging?.id && dropHint) {
-          const dn = nodes.get(dropHint.targetId)
+          const dn = layoutNodes.get(dropHint.targetId)
           if (dn) {
             const dx = dn.x - dn.w / 2, dy = dn.y - dn.h / 2
             if (dropHint.mode === 'child') {
@@ -278,8 +457,8 @@ window.__ModuleLoader__.load({
             }
           }
         }
-        if (draggingGhost?.id && nodes.has(draggingGhost.id)) {
-          const gn = nodes.get(draggingGhost.id)
+        if (draggingGhost?.id && layoutNodes.has(draggingGhost.id)) {
+          const gn = layoutNodes.get(draggingGhost.id)
           const gx = draggingGhost.x - gn.w / 2, gy = draggingGhost.y - gn.h / 2
           ctx.globalAlpha = 0.55
           ctx.fillStyle = 'rgba(40,80,140,0.5)'
@@ -292,26 +471,41 @@ window.__ModuleLoader__.load({
         ctx.restore()
       }, [doc, theme, scale, selected, hoverId, view, dragging, dropHint, draggingGhost])
 
-      // 动画层（折叠/选中脉动）
+      // 动画层（折叠/选中脉动）——空帧跳过：无选中或选中在视口外时不重绘
       const drawAnim = useCallback(() => {
         const canvas = animRef.current
         if (!canvas || !doc) return
-        const ctx = canvas.getContext('2d')
-        const dpr = window.devicePixelRatio || 1
+        const nodes = layoutRef.current.nodes
+        if (!selected || !nodes.has(selected)) {
+          // 没有动画内容：确保画布被清空一次即可（避免残留旧帧）
+          if (animDirtyRef.current) {
+            const ctx = canvas.getContext('2d')
+            ctx.clearRect(0, 0, canvas.width, canvas.height)
+            animDirtyRef.current = false
+          }
+          return
+        }
+        const n = nodes.get(selected)
+        const { ox, oy } = viewportRef.current
+        const { scale: sc } = { scale }
+        // 选中节点不在视口内（世界坐标）→ 不重绘
         const cw = canvas.clientWidth || 600
         const ch = canvas.clientHeight || 400
+        const vx0 = -ox / sc, vy0 = -oy / sc
+        if (n.x + n.w / 2 + 8 < vx0 || n.x - n.w / 2 - 8 > vx0 + cw / sc ||
+            n.y + n.h / 2 + 8 < vy0 || n.y - n.h / 2 - 8 > vy0 + ch / sc) {
+          return
+        }
+        const ctx = canvas.getContext('2d')
+        const dpr = window.devicePixelRatio || 1
         canvas.width = Math.max(1, cw * dpr)
         canvas.height = Math.max(1, ch * dpr)
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         ctx.clearRect(0, 0, cw, ch)
-        const nodes = layoutRef.current.nodes
-        if (!selected || !nodes.has(selected)) return
-        const n = nodes.get(selected)
         const t = THEMES[theme] || THEMES.tech
         const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 300)
         ctx.save()
-        const { ox, oy } = viewportRef.current
-        ctx.translate(ox, oy); ctx.scale(scale, scale)
+        ctx.translate(ox, oy); ctx.scale(sc, sc)
         // 扫描线
         ctx.strokeStyle = t.glow
         ctx.globalAlpha = 0.3 + 0.4 * pulse
@@ -320,6 +514,7 @@ window.__ModuleLoader__.load({
         ctx.strokeRect(n.x - n.w / 2 - 6, n.y - n.h / 2 - 6, n.w + 12, n.h + 12)
         ctx.setLineDash([])
         ctx.restore()
+        animDirtyRef.current = true
       }, [doc, theme, scale, selected])
 
       // 初次渲染 + 动画循环
@@ -359,7 +554,7 @@ window.__ModuleLoader__.load({
           const data = await r.json()
           if (r.ok) {
             setDocId(data.docId)
-            setPath(filePath)
+            docIdRef.current = data.docId
             setReadOnly(data.readOnly)
             setDoc(data.doc)
             setView({})
@@ -391,7 +586,7 @@ window.__ModuleLoader__.load({
           const r = await fetch(apiBase + 'files/new', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
           const data = await r.json()
           if (r.ok) {
-            setDocId(data.docId); setPath(''); setReadOnly(false)
+            setDocId(data.docId); docIdRef.current = data.docId; setPath(''); setReadOnly(false)
             setDoc(data.doc); setView({}); viewRef.current = {}
             setSelected(null)
             storeRef.current = { doc: data.doc, undoStack: [], redoStack: [], dirty: false }
@@ -463,6 +658,107 @@ window.__ModuleLoader__.load({
         await openFile(draft)
       }, [pathDraft, openFile])
 
+      // ── M3 导入（Markdown 单向导入 / 目录扫描生成树）──
+
+      // 弹出目录选择 → 得到目录后回调
+      const pickDirAndDo = useCallback(async (onDir) => {
+        setPickerBusy(true)
+        try {
+          const r = await fetch(apiBase + 'files/pick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+          const data = await r.json()
+          if (!r.ok) return notify(`选择目录失败: ${data.error?.message || '未知错误'}`)
+          if (data.available === false) return notify(t.impFrom && 'Host 目录选择器不可用，请在下方输入完整路径')
+          if (!data.path) return notify('已取消选择')
+          await onDir(data.path)
+        } catch (err) { notify(`选择目录失败: ${err.message}`) }
+        finally { setPickerBusy(false) }
+      }, [apiBase, notify])
+
+      // 1) Markdown 导入：选目录 → 列 .md → 点文件 → 解析 → 转新文档
+      const importMarkdownClick = useCallback(async () => {
+        await pickDirAndDo(async (dir) => {
+          const listR = await fetch(apiBase + 'files/list', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir, ext: 'md' }) })
+          const listData = await listR.json()
+          if (!listR.ok) return notify(`读取目录失败: ${listData.error?.message || '未知错误'}`)
+          const mds = listData.entries || []
+          if (!mds.length) return notify('该目录下没有 .md 文件')
+          setImportCandidates(mds.map((m) => ({ ...m, ext: 'md' })))
+          setImportMode('md')
+          setImportOpen(true)
+        })
+      }, [pickDirAndDo, apiBase, notify])
+
+      // 2) 目录扫描：选目录 → 扫描 → 预览树 → 确认建树
+      const scanDirClick = useCallback(async () => {
+        await pickDirAndDo(async (dir) => {
+          const r = await fetch(apiBase + 'import/scan', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir, maxDepth: 4 }) })
+          const data = await r.json()
+          if (!r.ok) return notify(`扫描失败: ${data.error?.message || '未知错误'}`)
+          setScanPreview(data.tree)
+          setScanWarnings(data.warnings || [])
+          setImportOpen(false)
+          setScanOpen(true)
+        })
+      }, [pickDirAndDo, apiBase, notify])
+
+      // 确认导入 Markdown：生成 `<原名>.import.json` 快照 → files/open 打开（与原 .md 完全分离，可保存）
+      const confirmImportMd = useCallback(async (filePath) => {
+        setImportOpen(false)
+        try {
+          if (doc && doc.trees?.length > 0 && !window.confirm(t.impReplaceConfirm)) {
+            return notify(t.impCancelled)
+          }
+          const r = await fetch(apiBase + 'import/markdown-save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: filePath }) })
+          const data = await r.json()
+          if (!r.ok) return notify(`导入失败: ${data.error?.message || '未知错误'}`)
+          await openFile(data.savedPath)
+          notify(`已导入（快照: ${data.savedPath}）`)
+          if (data.warnings?.length) notify(`${t.impWarn}: ${data.warnings[0]}`)
+        } catch (err) { notify(`导入失败: ${err.message}`) }
+      }, [apiBase, doc, openFile, notify])
+
+      // 确认目录扫描：把预览树插入当前文档
+      const confirmScan = useCallback(async () => {
+        const s = storeRef.current
+        if (!s || readOnly) { setScanOpen(false); return notify('只读或未打开') }
+        if (!scanPreview) { setScanOpen(false); return }
+        const doc2 = structuredClone(s.doc)
+        doc2.trees.push(scanPreview)
+        storeRef.current.doc = doc2
+        dirtyRef.current = true
+        setDoc({ ...doc2 })
+        computeLayoutFor(doc2, view)
+        setDirty(true)
+        setNodeCount(countNodes(doc2))
+        setScanOpen(false)
+        notify('已插入扫描目录树（未保存）')
+      }, [storeRef, readOnly, scanPreview, computeLayoutFor, view, notify])
+
+      // 3) SSE 实时推送：外部文件变更 → 提示 + 轮询兜底
+      useEffect(() => {
+        if (!docId) return
+        let es
+        const poll = setInterval(async () => {
+          try {
+            const r = await fetch(`${apiBase}docs/${docId}/external-check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+            const d = await r.json()
+            if (d.changed) notify(`外部已修改: ${d.path || ''}（保存将冲突）`)
+          } catch { /* 忽略轮询错误 */ }
+        }, 15000)
+        try {
+          if (typeof EventSource !== 'undefined') {
+            es = new EventSource(`${apiBase}events`)
+            es.addEventListener('message', (ev) => {
+              try {
+                const msg = JSON.parse(ev.data)
+                if (msg.type === 'external-change') notify(`外部已修改文件（保存将冲突）: ${msg.path || ''}`)
+              } catch { /* 忽略 */ }
+            })
+          }
+        } catch { /* SSE 不可用则仅轮询 */ }
+        return () => { if (es) es.close(); clearInterval(poll) }
+      }, [apiBase, docId, notify])
+
       const saveFile = useCallback(async () => {
         if (!storeRef.current || !docId) return notify('没有可保存的文档')
         try {
@@ -473,6 +769,7 @@ window.__ModuleLoader__.load({
           const data = await r.json()
           if (r.ok) {
             setDocId(docId)
+            docIdRef.current = docId
             regRef.current = { docId, revision: data.revision }
             storeRef.current.dirty = false
             dirtyRef.current = false
@@ -556,7 +853,7 @@ window.__ModuleLoader__.load({
             storeRef.current.doc = data.doc
             dirtyRef.current = true
             setDoc({ ...data.doc })
-            computeLayoutFor(data.doc, view)
+            // 内容变更：label 不影响几何，无需重算布局（几何只依赖树结构+折叠）
             setUndoable(data.undoable)
             setRedoable(data.redoable)
             setDirty(true)
@@ -774,32 +1071,58 @@ window.__ModuleLoader__.load({
         if (hit) setEditing(hit.id)
       }, [scale])
 
+      // 滚轮平移（合并到 rAF，避免每帧 setState 抖动）；Ctrl+滚轮缩放
+      const onCanvasWheel = useCallback((e) => {
+        e.preventDefault()
+        if (e.ctrlKey || e.metaKey) {
+          // 缩放：以鼠标位置为锚
+          const rect = e.currentTarget.getBoundingClientRect()
+          const mx = e.clientX - rect.left, my = e.clientY - rect.top
+          const worldX = (mx - viewportRef.current.ox) / scale
+          const worldY = (my - viewportRef.current.oy) / scale
+          const factor = e.deltaY > 0 ? 0.9 : 1.1
+          const next = Math.min(2, Math.max(0.5, scale * factor))
+          const k = next / scale
+          viewportRef.current.ox = mx - worldX * next
+          viewportRef.current.oy = my - worldY * next
+          setScale(next)
+          return
+        }
+        viewportRef.current.ox -= e.deltaX
+        viewportRef.current.oy -= e.deltaY
+        if (panRafRef.current) cancelAnimationFrame(panRafRef.current)
+        panRafRef.current = requestAnimationFrame(() => { drawStatic() })
+      }, [scale, drawStatic])
+
       // 渲染
       return h('div', { style: { padding: '8px', fontFamily: 'var(--dsw-alias-font-family, system-ui)', color: 'var(--dsw-alias-text-secondary, #888)' } },
         // 工具栏
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
-          h('button', { onClick: startOpenFlow, style: btn }, '打开…'),
-          h('button', { onClick: newFile, style: btn }, '新建'),
-          h('button', { onClick: addNodeClick, style: { ...btn, background: '#1c5f9e', borderColor: '#2e7cc0' }, disabled: readOnly }, '添加'),
-          h('button', { onClick: saveFile, style: { ...btn, background: readOnly ? '#444' : '#1c5f9e' }, disabled: readOnly }, '保存'),
-          h('button', { onClick: undo, style: btn, disabled: !undoable }, '撤销'),
-          h('button', { onClick: redo, style: btn, disabled: !redoable }, '重做'),
+          h('button', { onClick: startOpenFlow, style: btn }, t.open),
+          h('button', { onClick: newFile, style: btn }, t.new),
+          h('button', { onClick: addNodeClick, style: { ...btn, background: '#1c5f9e', borderColor: '#2e7cc0' }, disabled: readOnly }, t.add),
+          h('button', { onClick: saveFile, style: { ...btn, background: readOnly ? '#444' : '#1c5f9e' }, disabled: readOnly }, t.save),
+          h('button', { onClick: undo, style: btn, disabled: !undoable }, t.undo),
+          h('button', { onClick: redo, style: btn, disabled: !redoable }, t.redo),
           h('button', { onClick: () => setScale(s => Math.max(0.5, s - 0.1)), style: btn }, '−'),
           h('span', { style: { fontSize: 12 } }, `${Math.round(scale * 100)}%`),
           h('button', { onClick: () => setScale(s => Math.min(2, s + 0.1)), style: btn }, '+'),
           h('select', { value: theme, onChange: e => setTheme(e.target.value), style: btn },
-            h('option', { value: 'tech' }, '科技风'),
-            h('option', { value: 'neon' }, '霓虹')),
-          h('button', { onClick: () => setHelpOpen(true), style: { ...btn, background: '#233', borderColor: '#355' } }, '帮助'),
+            h('option', { value: 'tech' }, t.themeTech),
+            h('option', { value: 'neon' }, t.themeNeon)),
+          h('button', { onClick: importMarkdownClick, style: { ...btn, background: '#1c5f9e', borderColor: '#2e7cc0' } }, t.importMd),
+          h('button', { onClick: scanDirClick, style: { ...btn, background: '#233', borderColor: '#355' } }, t.importScan),
+          h('button', { onClick: () => setHelpOpen(true), style: { ...btn, background: '#233', borderColor: '#355' } }, t.help),
+          h('button', { onClick: () => setLang(l => (l === 'zh' ? 'en' : 'zh')), style: { ...btn, padding: '4px 6px' } }, t.langLabel),
           h('span', { style: { fontSize: 12, marginLeft: 'auto' } },
-            `状态: ${conn} ｜ 节点: ${nodeCount}${dirty ? ' ｜ ●未保存' : ''}`),
+            `${t.status}: ${conn} ｜ ${t.nodes}: ${nodeCount}${dirty ? ` ｜ ${t.unsaved}` : ''}`),
         ),
         // 画布（双 canvas）
         h('div', { style: { position: 'relative', width: '100%', height: 520, border: '1px solid var(--dsw-alias-border-subtle, #26466b)', borderRadius: 10, overflow: 'hidden' } },
           h('canvas', { ref: staticRef, 'data-layer': 'static', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', cursor: 'crosshair' },
             onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseUp: onCanvasMouseUp,
             onMouseLeave: () => { setHoverId(null); if (dragging?.id) { setDraggingGhost(null); dragDropRef.current = null; setDropHint(null) } },
-            onDoubleClick: onCanvasDoubleClick }),
+            onDoubleClick: onCanvasDoubleClick, onWheel: onCanvasWheel }),
           h('canvas', { ref: animRef, 'data-layer': 'anim', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' } }),
         ),
         // 文件选择浮层（打开流程）
@@ -827,6 +1150,41 @@ window.__ModuleLoader__.load({
                       h('span', { style: { fontSize: 11, color: '#7a93b8', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.path)))),
             h('div', { style: { padding: '10px 14px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#7a93b8' } },
               '选择目录后列出其中的 .json 文件；点击即打开（编辑后「保存」回写原文件）。'))),
+        // ── M3 导入浮层：Markdown 候选列表 ──
+        importOpen && h('div', { style: { position: 'fixed', inset: 0, background: 'rgba(4,8,16,0.55)', zIndex: 9998, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          onClick: (e) => { if (e.target === e.currentTarget) setImportOpen(false) } },
+          h('div', { style: { width: 520, maxWidth: '90vw', maxHeight: '70vh', display: 'flex', flexDirection: 'column', background: '#0f1d33', border: '1px solid #2c4a6e', borderRadius: 12, boxShadow: '0 12px 40px rgba(0,0,0,0.5)', color: '#dcebff', overflow: 'hidden' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid #2c4a6e' } },
+              h('span', { style: { fontSize: 13, fontWeight: 600, flex: 1 } }, importMode === 'md' ? t.impTitle + ' (Markdown)' : t.impScanTitle),
+              h('button', { onClick: () => setImportOpen(false), style: { ...btn, padding: '2px 8px' } }, '×')),
+            h('div', { style: { flex: 1, overflowY: 'auto', padding: 8, minHeight: 120 } },
+              importCandidates.length === 0
+                ? h('div', { style: { padding: 20, textAlign: 'center', color: '#7a93b8', fontSize: 13 } }, t.pickerEmpty)
+                : importCandidates.map((f) => h('div', {
+                    key: f.path,
+                    style: { padding: '8px 10px', margin: '2px 0', borderRadius: 6, cursor: 'pointer', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 },
+                    onMouseEnter: (e) => { e.currentTarget.style.background = 'rgba(40,80,140,0.35)' },
+                    onMouseLeave: (e) => { e.currentTarget.style.background = 'transparent' },
+                    onClick: () => confirmImportMd(f.path),
+                  },
+                    h('span', { style: { color: '#67e8f9' } }, '📄'),
+                    h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.name),
+                    h('span', { style: { fontSize: 11, color: '#7a93b8', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, f.path))),
+            h('div', { style: { padding: '10px 14px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#7a93b8' } }, t.impFrom)))),
+        // ── M3 目录扫描预览浮层 ──
+        scanOpen && h('div', { style: { position: 'fixed', inset: 0, background: 'rgba(4,8,16,0.55)', zIndex: 9998, display: 'flex', alignItems: 'center', justifyContent: 'center' },
+          onClick: (e) => { if (e.target === e.currentTarget) setScanOpen(false) } },
+          h('div', { style: { width: 560, maxWidth: '92vw', maxHeight: '75vh', display: 'flex', flexDirection: 'column', background: '#0f1d33', border: '1px solid #2c4a6e', borderRadius: 12, boxShadow: '0 12px 40px rgba(0,0,0,0.5)', color: '#dcebff', overflow: 'hidden' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', borderBottom: '1px solid #2c4a6e' } },
+              h('span', { style: { fontSize: 13, fontWeight: 600, flex: 1 } }, t.impScanTitle),
+              h('button', { onClick: () => setScanOpen(false), style: { ...btn, padding: '2px 8px' } }, '×')),
+            h('div', { style: { flex: 1, overflowY: 'auto', padding: 10, fontSize: 12, fontFamily: 'monospace', color: '#9fc3e8', whiteSpace: 'pre', lineHeight: 1.5 } },
+              renderScanTree(scanPreview, 0)),
+            scanWarnings.length > 0 && h('div', { style: { padding: '8px 14px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#ffd166' } },
+              scanWarnings.slice(0, 5).map((w) => h('div', {}, w))),
+            h('div', { style: { padding: '10px 14px', borderTop: '1px solid #2c4a6e', display: 'flex', gap: 8, justifyContent: 'flex-end', fontSize: 12, color: '#7a93b8' } },
+              h('button', { onClick: confirmScan, style: { ...btn, background: '#1c5f9e', borderColor: '#2e7cc0' } }, t.impConfirm),
+              h('button', { onClick: () => setScanOpen(false), style: btn }, t.impCancel)))),
         // 双击编辑浮层（改名走 Host PATCH，进命令栈可撤销）
         editing && h('div', { style: { marginTop: 6 } },
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
@@ -857,42 +1215,42 @@ window.__ModuleLoader__.load({
           onClick: (e) => { if (e.target === e.currentTarget) setHelpOpen(false) } },
           h('div', { style: { width: 640, maxWidth: '92vw', maxHeight: '82vh', display: 'flex', flexDirection: 'column', background: '#0f1d33', border: '1px solid #2c4a6e', borderRadius: 12, boxShadow: '0 16px 48px rgba(0,0,0,0.6)', color: '#dcebff', overflow: 'hidden' } },
             h('div', { style: { display: 'flex', alignItems: 'center', padding: '12px 16px', borderBottom: '1px solid #2c4a6e' } },
-              h('span', { style: { fontSize: 15, fontWeight: 700, flex: 1 } }, '项目书 · 快速上手'),
+              h('span', { style: { fontSize: 15, fontWeight: 700, flex: 1 } }, t.helpTitle),
               h('button', { onClick: () => setHelpOpen(false), style: { ...btn, padding: '2px 8px' } }, '×')),
             h('div', { style: { flex: 1, overflowY: 'auto', padding: '14px 18px', fontSize: 13, lineHeight: 1.7 } },
-              h('p', { style: { margin: '0 0 10px', color: '#7aa2ff' } }, '把「项目 → 分项 → 进程」画成发光枝干树，像看思维导图一样管理你的项目计划。'),
-              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '① 开始'), ' — 点「新建」建空白项目书；或点「打开…」选一个已有的 .json 结构文件'),
-              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '② 添加'), ' — 选中节点后点「添加」给它加子节点；空白文档点「添加」自动创建「项目」根'),
-              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '③ 改名'), ' — 双击任意节点直接输入新名称，回车完成'),
-              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '④ 拖拽'), ' — 按住节点拖到另一个节点：中间=挂为子节点（绿色框），上/下=排在它前/后（蓝色线）'),
-              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '⑤ 删除'), ' — 选中后点红色「删除」按钮（可撤销）'),
-              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, '⑥ 撤销/保存'), ' — 工具栏「撤销/重做」随时后悔；「保存」写回原文件（换行缩进原样保留）'),
-              h('p', { style: { margin: '10px 0 4px', color: '#7a93b8' } }, '状态颜色：', h('span', { style: { color: '#ffffff' } }, '●进行中'), ' ', h('span', { style: { color: '#ff5d5d' } }, '●受阻'), ' ', h('span', { style: { color: '#ffd166' } }, '●预警'), ' — 节点上的彩色圆点。'),
-              h('p', { style: { margin: '8px 0 4px', color: '#7a93b8' } }, '数据格式（JSON）：'),
+              h('p', { style: { margin: '0 0 10px', color: '#7aa2ff' } }, t.helpIntro),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, t.help1), t.help1b),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, t.help2), t.help2b),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, t.help3), t.help3b),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, t.help4), t.help4b),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, t.help5), t.help5b),
+              h('div', { style: { margin: '2px 0' } }, h('b', { style: { color: '#33e0b0' } }, t.help6), t.help6b),
+              h('p', { style: { margin: '10px 0 4px', color: '#7a93b8' } }, t.helpColors, h('span', { style: { color: '#ffffff' } }, '●doing'), ' ', h('span', { style: { color: '#ff5d5d' } }, '●blocked'), ' ', h('span', { style: { color: '#ffd166' } }, '●warning'), t.helpColors2),
+              h('p', { style: { margin: '8px 0 4px', color: '#7a93b8' } }, t.helpJson),
               h('pre', { style: { background: '#0a1424', border: '1px solid #1c3554', borderRadius: 8, padding: '10px 12px', fontSize: 12, overflowX: 'auto', margin: '4px 0 0', color: '#9fc3e8' } },
                 JSON.stringify({ formatVersion: 1, meta: { title: '上线发布会' }, trees: [{ id: 'root', type: 'project', label: '上线发布会', children: [{ id: 'a', type: 'subproject', label: '物料准备' }] }] }, null, 2)),
             ),
             h('div', { style: { padding: '10px 16px', borderTop: '1px solid #2c4a6e', fontSize: 12, color: '#7a93b8' } },
-              '提示：所有编辑先落在内存，点「保存」才写盘；意外关闭可从 .autosave.json 恢复。'),
+              t.helpTip),
           ),
         ),
         // 删除按钮行
         h('div', { style: { marginTop: 6, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)' } },
           selected && !editing
-            ? h('button', { onClick: () => deleteNode(selected), style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, `删除「${findNode(doc, selected)?.label || ''}」`)
+            ? h('button', { onClick: () => deleteNode(selected), style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, t.deleteLabel(findNode(doc, selected)?.label || ''))
             : null),
         // 空文档引导（画布下方提示）
         doc && doc.trees?.length === 0 && !editing && h('div', { style: { marginTop: 8, padding: '12px 16px', textAlign: 'center', color: '#7a93b8', fontSize: 13, border: '1px dashed #2c4a6e', borderRadius: 8 } },
-          h('div', {}, '空项目书 — 点「添加」创建第一个项目，或点「打开…」选择已有文件'),
-          h('button', { onClick: addNodeClick, style: { ...btn, marginTop: 8, background: '#1c5f9e' } }, '＋ 创建项目根'),
+          h('div', {}, t.emptyTitle),
+          h('button', { onClick: addNodeClick, style: { ...btn, marginTop: 8, background: '#1c5f9e' } }, t.emptyBtn),
         ),
         // toast
         toast && h('div', { style: { position: 'fixed', bottom: 24, right: 24, background: '#16283f', color: '#dcebff', padding: '8px 14px', borderRadius: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.4)', fontSize: 13, zIndex: 9999 } }, toast),
         // 底部状态行 + 路径输入兜底
         h('div', { style: { marginTop: 8, fontSize: 12, color: 'var(--dsw-alias-text-tertiary, #556)', display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
-          h('span', {}, '双击节点改名 ｜ 单击选中 ｜ 折叠按钮收起 ｜ 保存回写主文件'),
+          h('span', {}, t.helpBottom),
           h('input', {
-            value: pathDraft, placeholder: '直接输入 JSON 文件完整路径后回车打开', style: { ...input, flex: '1 1 200px', minWidth: 200, fontSize: 12, marginLeft: 'auto' },
+            value: pathDraft, placeholder: t.pathPlaceholder, style: { ...input, flex: '1 1 200px', minWidth: 200, fontSize: 12, marginLeft: 'auto' },
             onChange: (e) => setPathDraft(e.target.value), onKeyDown: submitPathDraft,
           }),
           path && h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 260, fontSize: 12 } }, path),
@@ -938,6 +1296,15 @@ window.__ModuleLoader__.load({
     }
 
     function truncate(s, max) { return s.length > max ? s.slice(0, max - 1) + '…' : s }
+
+    // 目录扫描预览：渲染成缩进文本树
+    function renderScanTree(node, depth) {
+      if (!node) return ''
+      const pad = '  '.repeat(depth)
+      let out = `${pad}${node.type === 'project' ? '📁' : node.type === 'subproject' ? '📂' : '📄'} ${node.label || ''}\n`
+      for (const c of node.children || []) out += renderScanTree(c, depth + 1)
+      return out
+    }
 
     function roundRect(ctx, x, y, w, h, r) {
       ctx.beginPath()
