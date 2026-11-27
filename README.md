@@ -2,7 +2,7 @@
 
 把结构文件（JSON）里的「项目 → 分项 → 进程」渲染成**科技风枝干树**的 DeepSeek Harness 插件。支持完整编辑（增删改/拖拽/折叠/撤销）与持久化（原子写 + autosave + 冲突检测），运行在 DSH 设置页面板。
 
-> 状态：**v2.0 已发布**（M1 全量 + 大众化增强：添加/删除/帮助指南、空文档建根引导、首次自动弹出操作指南）。
+> 状态：**v2.5 已发布**（M1 全量 + v2.0 大众化 + M2 性能专项 + M3 发布级：Markdown 导入/目录扫描/SSE 实时推送/路径安全/多语言）。
 
 ## 安在 DSH 上
 
@@ -19,7 +19,7 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 ```
 重启 DSH → 设置页出现「**项目书**」面板。
 
-**普通用户**：到 [GitHub Releases](https://github.com/1517862878/2st/releases) 下载最新源码包（如 `dsh-process-tree-2.0.0.tar.gz`），解压后在 DSH 设置 → **插件** → **添加插件** 选择解压目录；或按下方「保持最新状态」用 git clone 方式。
+**普通用户**：到 [GitHub Releases](https://github.com/1517862878/2st/releases) 下载最新源码包（如 `dsh-process-tree-2.5.0.tar.gz`），解压后在 DSH 设置 → **插件** → **添加插件** 选择解压目录；或按下方「保持最新状态」用 git clone 方式。
 
 ## 使用
 
@@ -33,6 +33,10 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 - **帮助**：「帮助」按钮或首次进入自动弹出**快速上手指南**（分步图文 + JSON 格式示例）
 - **撤销/重做**：工具栏按钮，**Host 命令栈是权威**（增/删/改名/移动全部可撤销，上限 100 步）
 - **保存**：显式点「保存」才写回**原文件**（原子写 + `.bak`；换行/缩进原样还原）
+- **导入 Markdown**（M3）：工具栏「导入 MD」→ 选目录 → 点任一 `.md` → 解析生成 `<原名>.import.json` 快照并自动打开（原 `.md` 永不回写；支持 `#`→项目、`##`→分项、`###`→进程、列表项→任务、`[x]`/`[ ]`/`[doing]`/`[blocked]`/`[warning]` 状态标记、`<!-- pt:id="…" -->` 注解保 id、``` 围栏跳过）
+- **扫描目录**（M3）：工具栏「扫描目录」→ 选目录 → 预览目录树（深度上限 + 防符号链接环）→ 确认后作为新「项目根」插入当前文档
+- **实时同步**（M3）：打开文档后 Host `fs.watch` 监听原文件，外部编辑器改动通过 **SSE 实时推送** + **15s 轮询兜底**提示保存冲突
+- **多语言**（M3）：面板语言随浏览器自动（zh/en），工具栏「EN/中文」按钮可切换
 
 ## 数据文件格式（JSON 主格式）
 
@@ -79,31 +83,43 @@ GET  /health                         存活探针
 POST /files/open  {path}             → {docId, doc, revision, readOnly}
 POST /files/new   {}                 → {docId, doc, revision}
 POST /files/pick  {}                 弹系统目录选择框（DSH directoryPicker seam）→ {path|null, cancelled, available}
-POST /files/list  {dir}              只读列目录内 *.json → {dir, entries[]}
+POST /files/list  {dir, ext?}        只读列目录内 *.json（ext 可换 .md）→ {dir, entries[]}
 PUT  /docs/:docId {tree?, expectedRevision}   显式保存（校验+冲突）
 POST /docs/:docId/undo {}             撤销（Host 命令栈）→ {ok, doc, undoable, redoable}
 POST /docs/:docId/redo {}             重做（Host 命令栈）→ {ok, doc, undoable, redoable}
+POST /docs/:docId/external-check {}   轮询兜底：检测外部编辑 → {changed, path}
 POST /trees       {tree, index?}      新增顶层根树（空文档建根）→ {ok, result, doc, ...}
 POST /nodes       {parentId, index, node}    新增（服务端生成 id）
 PATCH /nodes/:id  {patch}            label/status/progress/branchStyle...
 DELETE /nodes/:id {soft:true}        软删除
 POST /nodes/:id/move {parentId, index}      重挂接/排序
+POST /import/markdown {path}         解析 .md → {trees, warnings, meta}（只读，不写盘）
+POST /import/markdown-save {path}    解析 .md 并落盘 <原名>.import.json 快照 → {savedPath}
+POST /import/scan  {dir, maxDepth?}  目录扫描生成树（防环/深度上限）→ {tree, warnings, stats}
+GET  /events                          SSE 长连接（外部文件变更实时推送）
 ```
-错误契约统一 `{error:{code,message,details}}`；`400` 校验(含路径定位)、`404`、`409`(携最新 revision)、`503` webServer 降级只读。
+错误契约统一 `{error:{code,message,details}}`；`400` 校验(含路径定位)、`403`（路径禁止/只读/沙箱外）、`404`、`409`(携最新 revision)、`413` 超上限、`503` webServer 降级只读。
 
-**安全**：trust fence（同源 + 非 loopback 拒绝 + Origin/Referer 匹配，复刻 `dsh-our-free-model` 机制）对每个请求生效；路径后期加黑名单禁写 `.dsh` 与插件目录。
+**安全（M3-P0）**：
+- trust fence（同源 + 非 loopback 拒绝 + Origin/Referer 匹配，复刻 `dsh-our-free-model` 机制）对每个请求生效
+- **路径黑名单**（`src/paths.js`）：段黑名单（`.dsh`、回收站）、根黑名单（Windows 系统目录）、文件名黑名单（`.autosave.json`/`.view.json`/`*.bak`/`*.tmp`），读写统一拦截
+- **工作根沙箱**（可选 `allowedRoot`）：写强制落沙箱内；读保持放开（黑名单之外）
 
 ## 架构
 
 ```
 DSH Web UI (settings.section)
-   │  fetch /api/process-tree/*
+   │  fetch /api/process-tree/*  +  SSE /events
    ▼
-Host 半身 index.js ── src/routes.js（路由+fence）
+Host 半身 index.js ── src/routes.js（路由+fence+SSE）
    ├─ src/schema.js       formatVersion + type 矩阵 + 校验（未知字段透传）
    ├─ src/parse-json.js   JSON 解析 + CRLF/缩进探测还原
    ├─ src/tree-store.js   内存树 + 命令栈(undo/redo) + 回收站 + 事务
-   └─ src/persist.js      原子写 + autosave + revision/mtime 冲突 + 写队列
+   ├─ src/persist.js      原子写 + autosave + revision/mtime 冲突 + 写队列
+   ├─ src/layout.js       O(N) 布局 + 深度桶二分命中 + 视口裁剪（纯函数）
+   ├─ src/paths.js        路径黑名单 + 工作根沙箱（M3-P0）
+   ├─ src/markdown.js     Markdown 单向导入解析（M3）
+   └─ src/watcher.js      fs.watch 文件变更（SSE 数据源，M3）
 ```
 
 ## 保持最新状态
@@ -128,12 +144,11 @@ node scripts/selfcheck.mjs      # 自检：语法 + 60 项单测 + 入口可导�
 ## 测试
 
 ```bash
-node --test --test-isolation=none src/__tests__/layout.test.js src/__tests__/schema.test.js src/__tests__/routes-trust.test.js src/__tests__/store-persist.test.js   # 单元测试（当前 87 项全绿；勿用目录导入）
-npm test                                           # 同上（package.json scripts）
-node scripts/selfcheck.mjs                         # 一键自检：语法+测试+入口+发行资源
+node --test --test-isolation=none src/__tests__/*.test.js   # 单元测试（当前 131 项全绿；勿用目录导入，需显式文件列表）
+node scripts/selfcheck.mjs                                  # 一键自检：语法+测试+入口+client 冒烟+发行资源
 ```
 
-覆盖：schema 校验/层级矩阵/未知字段透传、CRLF 探测还原、命令栈撤销重做、回收站、事务、原子写、冲突检测、文档注册表、trust fence、API 路由（含 files/pick 目录选择、files/list 列 .json）。
+覆盖：schema 校验/层级矩阵/未知字段透传、CRLF 探测还原、命令栈撤销重做、回收站、事务、原子写、冲突检测、文档注册表、trust fence、API 路由（files/pick、files/list、import/*、SSE external-check、路径黑名单/沙箱）、路径安全、Markdown 导入解析、目录扫描、watcher。
 
 ## 里程碑
 
@@ -143,8 +158,9 @@ node scripts/selfcheck.mjs                         # 一键自检：语法+测�
 - [x] **M1 收尾**：拖拽 drop 交互（挂父/排序双语义高亮 + Host 权威校验）+ 撤销/重做对接 Host 命令栈（增/删/改名/移动全可撤）
 - [x] **v1.0 发行**：版本 1.0.0、「项目书 / ProjectBook」命名、图标 + 详情图 + locale（zh/en）
 - [x] **v2.0 大众化**：添加按钮（空文档建根/选中加子）、内置操作指南浮层（首次自动弹出 + 帮助按钮）、空文档引导、测试 84→87
-- [ ] **M2**：5 万节点渲染优化（分层 canvas/增量布局/区间树 hit-test）
-- [ ] **M3**：Markdown 单向导入/注解导出、目录扫描、SSE、路径黑名单安全
+- [x] **M2 性能专项**：布局线性化 O(N)（97→90ms @5万节点）、深度桶二分命中（1076→7µs）、视口裁剪绘制、label 离屏缓存、anim 空帧跳过、滚轮平移/锚点缩放、几何/内容变更分离；`scripts/bench-m2.mjs` 验收（布局<200ms、命中<1ms、内存<500MB）
+- [x] **M3-P0 路径安全**：路径黑名单（.dsh/回收站/系统根/陪跑文件名）+ 工作根沙箱（写强制）
+- [x] **M3 导入与同步**：Markdown 单向导入（快照落盘 + 原文件不回写）、目录扫描生成树（防环/深度上限/预览确认）、SSE 实时推送 + 轮询兜底、面板多语言 zh/en；测试 87→131
 
 ## License
 
