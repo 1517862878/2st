@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "title": "DSH 插件 · 项目书 / ProjectBook 市场索引",
+  "description": "项目书（ProjectBook）— 把 JSON 结构文件里的「项目 → 分项 → 进程」渲染成科技风枝干树的 DSH 插件。",
+  "metadata": {
+    "categories": {
+      "productivity": {
+        "title": { "en": "Productivity", "zh": "效率工具" }
+      },
+      "visualization": {
+        "title": { "en": "Visualization", "zh": "可视化" }
+      }
+    },
+    "labels": {
+      "tree": { "title": { "en": "Tree", "zh": "树" } },
+      "project-management": { "title": { "en": "Project Management", "zh": "项目管理" } },
+      "canvas": { "title": { "en": "Canvas", "zh": "画布" } }
+    },
+    "sortKeys": {
+      "updated": { "title": { "en": "Recently updated", "zh": "最近更新" }, "order": "desc" }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-process-tree",
+      "title": { "en": "ProjectBook", "zh": "项目书" },
+      "description": {
+        "en": "Renders the project → subproject → process hierarchy from a JSON structure file as a glowing tech-style branch tree (each child is its own bezier branch). Full editing (add/delete/drag/collapse/rename/undo), persistence (atomic save + autosave + conflict detection), Markdown import, directory scan, SSE live sync, path security, and zh/en UI.",
+        "zh": "把 JSON 结构文件里的「项目 → 分项 → 进程」渲染成科技风发光枝干树（每个子节点=独立贝塞尔枝干）。完整编辑（增删改/拖拽/折叠/改名/撤销）、持久化（原子写+autosave+冲突检测）、Markdown 导入、目录扫描、SSE 实时同步、路径安全、中英界面。"
+      },
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzNiAzNiIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSLpobnnm67kuaYiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJwdC10cnVuayIgeDE9IjAiIHkxPSIxIiB4Mj0iMCIgeTI9IjAiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMxZjVhYTgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNGRhM2ZmIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cGF0aCBkPSJNMTggMzAgQzE4IDI2IDE4IDI0IDE4IDIxIiBzdHJva2U9InVybCgjcHQtdHJ1bmspIiBzdHJva2Utd2lkdGg9IjIuNCIgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTE4IDE5LjUgQzE0IDE3LjUgMTEuNSAxNiA5LjUgMTMuNSIgc3Ryb2tlPSIjMzNlMGIwIiBzdHJva2Utd2lkdGg9IjIiIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0xOCAxOS41IEMyMSAxNyAyMi41IDE0LjUgMjIuNSAxMiIgc3Ryb2tlPSIjMzNlMGIwIiBzdHJva2Utd2lkdGg9IjIiIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik05LjUgMTIuNSBDOC41IDExIDcuNSA5LjUgNyA4IiBzdHJva2U9IiNiMDdiZmYiIHN0cm9rZS13aWR0aD0iMS42IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8cGF0aCBkPSJNOS41IDEyLjUgQzExIDExIDEyIDkuNSAxMi41IDgiIHN0cm9rZT0iI2IwN2JmZiIgc3Ryb2tlLXdpZHRoPSIxLjYiIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogIDxwYXRoIGQ9Ik0yMi41IDExIEMyNCA5LjUgMjUuNSA4IDI3IDYuNSIgc3Ryb2tlPSIjYjA3YmZmIiBzdHJva2Utd2lkdGg9IjEuNiIgZmlsbD0ibm9uZSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHJlY3QgeD0iMTQuNCIgeT0iMjguMiIgd2lkdGg9IjcuMiIgaGVpZ2h0PSI1LjQiIHJ4PSIxLjIiIGZpbGw9IiMwYjEyMjAiIHN0cm9rZT0iIzRkYTNmZiIgc3Ryb2tlLXdpZHRoPSIxLjYiLz4KICA8cmVjdCB4PSI2LjgiIHk9IjEwIiB3aWR0aD0iNS40IiBoZWlnaHQ9IjQuNSIgcng9IjEiIGZpbGw9IiMwYjEyMjAiIHN0cm9rZT0iIzMzZTBjMCIgc3Ryb2tlLXdpZHRoPSIxLjQiLz4KICA8cmVjdCB4PSIxOS44IiB5PSI4LjQiIHdpZHRoPSI1LjQiIGhlaWdodD0iNC41IiByeD0iMSIgZmlsbD0iIzBiMTIyMCIgc3Ryb2tlPSIjMzNlMGIwIiBzdHJva2Utd2lkdGg9IjEuNCIvPgogIDxyZWN0IHg9IjQuNCIgeT0iNCIgd2lkdGg9IjUiIGhlaWdodD0iNCIgcng9IjEiIGZpbGw9IiMwYjEyMjAiIHN0cm9rZT0iI2IwN2JmZiIgc3Ryb2tlLXdpZHRoPSIxLjMiLz4KICA8cmVjdCB4PSIxMCIgeT0iNCIgd2lkdGg9IjUiIGhlaWdodD0iNCIgcng9IjEiIGZpbGw9IiMwYjEyMjAiIHN0cm9rZT0iI2IwN2JmZiIgc3Ryb2tlLXdpZHRoPSIxLjMiLz4KICA8cmVjdCB4PSIyNC4yIiB5PSIyIiB3aWR0aD0iNSIgaGVpZ2h0PSI0IiByeD0iMSIgZmlsbD0iIzBiMTIyMCIgc3Ryb2tlPSIjNjdlOGY5IiBzdHJva2Utd2lkdGg9IjEuMyIvPgogIDxjaXJjbGUgY3g9IjI2LjciIGN5PSI2LjUiIHI9IjEuMSIgZmlsbD0iI2ZmZDE2NiIvPgo8L3N2Zz4=",
+      "author": "1517862878",
+      "homepage": "https://github.com/1517862878/2st",
+      "repository": {
+        "url": "https://github.com/1517862878/2st"
+      },
+      "metadata": {
+        "category": "productivity",
+        "keywords": ["dsh", "plugin", "tree", "process", "project", "canvas", "visualization"],
+        "labels": ["tree", "project-management", "canvas"],
+        "sortKeys": { "updated": 1795747823 }
+      },
+      "versions": [
+        {
+          "version": "2.5.0",
+          "publishTimestamp": 1795747823,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/1517862878/2st",
+            "commit": "4aa0d0e8b6952e55d9ddbd9f420cf4b812af1888"
+          },
+          "engines": {
+            "dsh": ">=0.1.0"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -21,6 +21,8 @@ git clone https://github.com/1517862878/2st.git "E:\DeepSeek 插件\dsh-process-
 
 **普通用户**：到 [GitHub Releases](https://github.com/1517862878/2st/releases) 下载最新源码包（如 `dsh-process-tree-2.5.0.tar.gz`），解压后在 DSH 设置 → **插件** → **添加插件** 选择解压目录；或按下方「保持最新状态」用 git clone 方式。
 
+**插件市场（Discover）安装**：在 DSH 设置 → 插件 → **插件市场** → 添加索引源，粘贴 `https://raw.githubusercontent.com/1517862878/2st/main/market.json` → 搜索「项目书 / ProjectBook」→ 安装。索引即仓库根 `market.json`（DSH 插件市场索引格式 1，已通过官方校验器 `dsh-plugin-market-index` 验证；安装源由 `MarketVersion.source` 钉定到发布 commit，`git+https` 拉取）。
+
 ## 使用
 
 - **开始**：点「新建」建空白项目书；或点「打开…」→ 系统目录选择器选目录 → 点列表里的 `.json` 文件（也可在底部输入框粘贴完整路径回车）
