@@ -14,9 +14,15 @@
 window.__ModuleLoader__.load({
   id: 'dsh-process-tree',
   factory(require) {
+    const module = { exports: {} }
+    const exports = module.exports
     const React = require('react')
     const h = React.createElement
     const { useEffect, useRef, useState, useCallback, useMemo } = React
+
+    // ── 内置示例项目树（本项目开发树）──
+    // 面板打开无文档时自动载入，刷新页面即可看到画面（不依赖 Host 端点/重启）。
+    const DEMO_TREES = [{"id":"root-projectbook-dev","type":"project","label":"项目书 dsh-process-tree · 开发项目树","status":"done","children":[{"id":"mod-data","type":"subproject","label":"数据层（src/data）","status":"done","children":[{"id":"d1-schema","type":"process","label":"schema 文档模型","status":"done","children":[{"id":"d1a","type":"task","label":"formatVersion 版本分派","status":"done"},{"id":"d1b","type":"task","label":"type 父→子层级矩阵","status":"done"},{"id":"d1c","type":"task","label":"未知字段透传","status":"done"}]},{"id":"d2-parse","type":"process","label":"JSON 解析与格式保真","status":"done","children":[{"id":"d2a","type":"task","label":"CRLF/LF 探测","status":"done"},{"id":"d2b","type":"task","label":"缩进风格探测还原","status":"done"},{"id":"d2c","type":"task","label":"写回不产生整文件 diff","status":"done"}]},{"id":"d3-store","type":"process","label":"tree-store 内存树","status":"done","children":[{"id":"d3a","type":"task","label":"命令栈 undo/redo（上限 100）","status":"done"},{"id":"d3b","type":"task","label":"回收站（独立于撤销栈）","status":"done"},{"id":"d3c","type":"task","label":"事务标志（autosave 暂停）","status":"done"},{"id":"d3d","type":"task","label":"防环 / 层级矩阵校验","status":"done"}]},{"id":"d4-persist","type":"process","label":"persist 持久化","status":"done","children":[{"id":"d4a","type":"task","label":"原子写 tmp→fsync→rename→.bak","status":"done"},{"id":"d4b","type":"task","label":"autosave 陪跑文件","status":"done"},{"id":"d4c","type":"task","label":"revision + mtime/sha256 双冲突检测","status":"done"},{"id":"d4d","type":"task","label":"写队列 + 文档注册表防双开","status":"done"}]}]},{"id":"mod-service","type":"subproject","label":"服务层（Host 半身）","status":"done","children":[{"id":"s1-trust","type":"process","label":"trust 信任围栏","status":"done","children":[{"id":"s1a","type":"task","label":"connection 准入（admit/requestRejection）","status":"done"},{"id":"s1b","type":"task","label":"结构回退（loopback + Origin/Referer 匹配）","status":"done"}]},{"id":"s2-routes","type":"process","label":"routes API 路由","status":"done","children":[{"id":"s2a","type":"task","label":"文档 CRUD / open / save / undo / redo","status":"done"},{"id":"s2b","type":"task","label":"文件打开流程（pick/list/open）","status":"done"},{"id":"s2c","type":"task","label":"统一错误契约 {error:{code,message,details}}","status":"done"},{"id":"s2d","type":"task","label":"SSE /events + external-check 轮询","status":"done"}]},{"id":"s3-paths","type":"process","label":"路径安全（M3-P0）","status":"done","children":[{"id":"s3a","type":"task","label":"段/根/文件名黑名单","status":"done"},{"id":"s3b","type":"task","label":"工作根沙箱（写强制、读放开）","status":"done"}]}]},{"id":"mod-render","type":"subproject","label":"渲染层（layout 引擎）","status":"done","children":[{"id":"r1-layout","type":"process","label":"布局引擎","status":"done","children":[{"id":"r1a","type":"task","label":"线性化 O(N)（memo 宽度 + 单趟前序）","status":"done"},{"id":"r1b","type":"task","label":"三次贝塞尔枝干 + 双主题","status":"done"},{"id":"r1c","type":"task","label":"折叠裁剪","status":"done"}]},{"id":"r2-hit","type":"process","label":"命中与裁剪","status":"done","children":[{"id":"r2a","type":"task","label":"深度桶二分命中（7µs @5万节点）","status":"done"},{"id":"r2b","type":"task","label":"visibleNodes 视口裁剪 + xSorted 二分","status":"done"}]},{"id":"r3-bench","type":"process","label":"基准验收（bench-m2.mjs）","status":"done","children":[{"id":"r3a","type":"task","label":"布局 90ms（<200ms）","status":"done"},{"id":"r3b","type":"task","label":"内存 99MB（<500MB）","status":"done"}]}]},{"id":"mod-client","type":"subproject","label":"浏览器面板（client 半身）","status":"done","children":[{"id":"c1-canvas","type":"process","label":"渲染与绘制","status":"done","children":[{"id":"c1a","type":"task","label":"双 canvas（静态 + 动画层）","status":"done"},{"id":"c1b","type":"task","label":"label 离屏纹理缓存","status":"done"},{"id":"c1c","type":"task","label":"anim 空帧跳过","status":"done"}]},{"id":"c2-interact","type":"process","label":"交互","status":"done","children":[{"id":"c2a","type":"task","label":"单击选中 / 双击改名","status":"done"},{"id":"c2b","type":"task","label":"拖拽挂父/排序 + 幽灵 + Host 权威校验","status":"done"},{"id":"c2c","type":"task","label":"折叠 / 滚轮平移 / Ctrl+滚轮缩放","status":"done"}]},{"id":"c3-features","type":"process","label":"M3 面板功能","status":"done","children":[{"id":"c3a","type":"task","label":"导入 MD / 扫描目录浮层","status":"done"},{"id":"c3b","type":"task","label":"SSE EventSource + 轮询兜底","status":"done"},{"id":"c3c","type":"task","label":"多语言 zh/en（I18N 字典）","status":"done"}]},{"id":"c4-ux","type":"process","label":"指引与引导","status":"doing","children":[{"id":"c4a","type":"task","label":"首次进入自动弹操作指南","status":"done"},{"id":"c4b","type":"task","label":"真机验证拖拽手感与滚动流畅度","status":"todo"}]}]},{"id":"mod-release","type":"subproject","label":"发布与市场","status":"done","children":[{"id":"v1-versions","type":"process","label":"版本历史","status":"done","children":[{"id":"v1a","type":"task","label":"v1.0 命名 + 发行元数据","status":"done"},{"id":"v1b","type":"task","label":"v2.0 大众化增强","status":"done"},{"id":"v1c","type":"task","label":"v2.5 M2 性能 + M3 发布级","status":"done"}]},{"id":"v2-releases","type":"process","label":"GitHub Releases","status":"done","children":[{"id":"v2a","type":"task","label":"v2.0.0 Release（源码包 tarball）","status":"done"},{"id":"v2b","type":"task","label":"v2.5.0 Release（72KB 源码包）","status":"done"}]},{"id":"v3-market","type":"process","label":"插件市场索引","status":"done","children":[{"id":"v3a","type":"task","label":"market.json 格式 1 + 官方校验","status":"done"},{"id":"v3b","type":"task","label":"索引 URL 上线（HTTP 200）","status":"done"},{"id":"v3c","type":"task","label":"Discover 安装演练","status":"todo"}]}]}]}]
 
     // ── 渲染常量（与 src/layout.js 对齐）──────────────────────────
     const NODE_W = 150, NODE_H = 32, V_GAP = 64, H_GAP = 14, PAD = 48
@@ -189,7 +195,7 @@ window.__ModuleLoader__.load({
     // M3 多语言：面板内文案字典（zh/en）
     const I18N = {
       zh: {
-        open: '打开…', new: '新建', add: '添加', save: '保存', undo: '撤销', redo: '重做',
+        open: '打开…', new: '新建', demo: '示例', add: '添加', save: '保存', undo: '撤销', redo: '重做',
         help: '帮助', themeTech: '科技风', themeNeon: '霓虹', status: '状态',
         nodes: '节点', unsaved: '●未保存', pickerTitle: '选择工作目录',
         pickerBusy: '正在打开系统目录选择器…', pickerEmpty: '该目录下暂无文件',
@@ -217,7 +223,7 @@ window.__ModuleLoader__.load({
         impCancelled: '已取消导入',
       },
       en: {
-        open: 'Open…', new: 'New', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
+        open: 'Open…', new: 'New', demo: 'Demo', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
         help: 'Help', themeTech: 'Tech', themeNeon: 'Neon', status: 'Status',
         nodes: 'nodes', unsaved: '●unsaved', pickerTitle: 'Choose directory',
         pickerBusy: 'Opening system directory picker…', pickerEmpty: 'No files here',
@@ -603,6 +609,49 @@ window.__ModuleLoader__.load({
           }
         } catch (err) { notify(`新建失败: ${err.message}`) }
       }, [apiBase])
+
+      // 加载内置示例项目树（数据内嵌在 client，刷新页面即生效；不依赖 Host 端点/重启）
+      const loadDemo = useCallback(async () => {
+        try {
+          let doc
+          try {
+            // 优先走 Host 端点（拿到完整字段 + 可保存关联）；失败则用内嵌数据
+            const r = await fetch(apiBase + 'files/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+            const data = await r.json()
+            if (r.ok && data.doc?.trees?.length) {
+              doc = data.doc
+            } else {
+              doc = { formatVersion: 1, meta: { title: '项目书插件自身 · 开发项目树' }, trees: DEMO_TREES }
+            }
+          } catch {
+            doc = { formatVersion: 1, meta: { title: '项目书插件自身 · 开发项目树' }, trees: DEMO_TREES }
+          }
+          const docId = 'demo-' + Date.now().toString(36)
+          setDocId(docId); docIdRef.current = docId; setPath('')
+          setReadOnly(false)
+          setDoc(doc); setView({}); viewRef.current = {}
+          setSelected(null)
+          storeRef.current = { doc, undoStack: [], redoStack: [], dirty: false }
+          regRef.current = { docId, revision: 1 }
+          dirtyRef.current = false
+          setUndoable(false)
+          setRedoable(false)
+          setDirty(false)
+          setNodeCount(countNodes(doc))
+          computeLayoutFor(doc, {})
+          notify('已载入示例项目树（本项目开发树；保存前请先「打开…」关联文件）')
+        } catch (err) { notify(`示例载入失败: ${err.message}`) }
+      }, [apiBase, computeLayoutFor, notify])
+
+      // 面板挂载时若没有任何文档 → 自动加载示例树（首次打开即有画面）
+      const demoLoadedRef = useRef(false)
+      useEffect(() => {
+        if (demoLoadedRef.current) return
+        if (doc === null) {
+          demoLoadedRef.current = true
+          void loadDemo()
+        }
+      }, [doc, loadDemo])
 
       // 「打开」流程：1) files/pick 弹系统目录框 → 2) files/list 列 .json → 3) 浮层选文件 → 4) files/open
       const startOpenFlow = useCallback(async () => {
@@ -1102,6 +1151,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
           h('button', { onClick: startOpenFlow, style: btn }, t.open),
           h('button', { onClick: newFile, style: btn }, t.new),
+          h('button', { onClick: loadDemo, style: { ...btn, background: '#233', borderColor: '#355' } }, t.demo),
           h('button', { onClick: addNodeClick, style: { ...btn, background: '#1c5f9e', borderColor: '#2e7cc0' }, disabled: readOnly }, t.add),
           h('button', { onClick: saveFile, style: { ...btn, background: readOnly ? '#444' : '#1c5f9e' }, disabled: readOnly }, t.save),
           h('button', { onClick: undo, style: btn, disabled: !undoable }, t.undo),
@@ -1321,15 +1371,15 @@ window.__ModuleLoader__.load({
     const btn = { padding: '4px 10px', fontSize: 12, cursor: 'pointer', background: '#1a3a5c', color: '#dcebff', border: '1px solid #2c4a6e', borderRadius: 6, whiteSpace: 'nowrap' }
     const input = { padding: '4px 8px', fontSize: 13, background: '#0f1d33', color: '#dcebff', border: '1px solid #2c4a6e', borderRadius: 6 }
 
-    return {
-      inject: ['slots'],
-      apply(ctx) {
-        const dispose = ctx.slots.inject('settings.section', () => ctx.slots.register({
-          name: 'settings.section', id: 'process-tree', order: 100,
-          label: () => '项目书',
-        }, ProcessTreePanel))
-        return () => { if (typeof dispose === 'function') dispose() }
-      },
+    exports.inject = ['slots']
+    exports.apply = (ctx) => {
+      const dispose = ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section', id: 'process-tree', order: 100,
+        label: () => '项目书',
+      }, ProcessTreePanel))
+      return () => { if (typeof dispose === 'function') dispose() }
     }
+    exports.name = 'dsh-process-tree'
+    return module.exports
   },
 })

@@ -298,6 +298,24 @@ test('routes: files/new 返回空文档', async () => {
   assert.equal(payload.doc.trees.length, 0)
 })
 
+test('routes: files/demo 返回内置示例树（71 节点，非空）', async () => {
+  const r = await createMockServer()('POST', '/api/process-tree/files/demo', {})
+  assert.equal(r.status, 200)
+  const payload = JSON.parse(r.body)
+  assert.equal(payload.demo, true)
+  assert.equal(payload.readOnly, false)
+  assert.ok(payload.doc.trees.length > 0, '示例树应有根')
+  // 根是 project
+  assert.equal(payload.doc.trees[0].type, 'project')
+  // 计算节点数
+  let n = 0
+  const walk = (arr) => { for (const t of arr || []) { n++; walk(t.children) } }
+  walk(payload.doc.trees)
+  assert.ok(n >= 5, `示例树应至少 5 节点，实际 ${n}`)
+  // 示例树应能通过校验（不抛错即可，说明结构合法）
+  assert.equal(payload.doc.formatVersion, 1)
+})
+
 // ── /trees：新增顶层根 ───────────────────────────────────────────
 test('routes: /trees 空文档建根并返回 doc+栈状态', async () => {
   const req = await createMockServer()

@@ -156,6 +156,26 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker, bl
   }
 
   /**
+   * 内置示例树（demo）：返回插件自带的示例项目树（docs/examples/dsh-process-tree-project.json）。
+   * 以未落盘内存文档注册（path:''，可编辑；保存提示需先关联文件）。
+   * 目的是让面板打开即能看到一棵真实树（首次体验/演示）。
+   */
+  function handleFileDemo(req, res) {
+    let demoDoc
+    try {
+      const demoUrl = new URL('../docs/examples/dsh-process-tree-project.json', import.meta.url)
+      demoDoc = JSON.parse(fs.readFileSync(demoUrl, 'utf8'))
+    } catch (err) {
+      // 示例文件缺失（发布包被裁剪等）：退回空文档而非让面板空白
+      demoDoc = newDocument({ title: '演示' })
+    }
+    const docId = makeId()
+    const persister = new Persister('', { dataDir })
+    session.set(docId, { store: new TreeStore(demoDoc), persister, path: '', readOnly: false })
+    sendJson(res, 200, { docId, doc: demoDoc, revision: 1, readOnly: false, demo: true })
+  }
+
+  /**
    * 弹系统目录选择框（依赖 DSH 平台 directory-picker seam）。
    * - native seam：调 pick() 打开 OS 文件夹对话框 → { path | null（取消） }
    * - seam 缺失：{ available:false }，客户端降级为路径输入框
@@ -469,6 +489,9 @@ export function createApiRoutes({ dataDir, getConnection, getDirectoryPicker, bl
     }
     if (routePath === '/files/new' && method === 'POST') {
       return handleFileNew(req, res)
+    }
+    if (routePath === '/files/demo' && method === 'POST') {
+      return handleFileDemo(req, res)
     }
     if (routePath === '/files/pick' && method === 'POST') {
       return handleFilePick(req, res)
