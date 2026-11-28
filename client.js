@@ -311,14 +311,18 @@ window.__ModuleLoader__.load({
 
       const notify = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }, [])
 
-      // 退出项目书面板：优先调 DSH shell 提供的 close（关闭设置面板）；
-      // 不可用时降级为「新建空文档」清空画布（释放面板）。
+      // 退出项目书面板：优先调 DSH shell 提供的 close（关闭整个设置面板）；
+      // 不可用时依次尝试 Escape 关模态、清空文档回空态。
       const exitPanel = useCallback(() => {
         if (typeof props?.close === 'function') {
           try { props.close() } catch { /* ignore */ }
           return
         }
-        // 降级：清空当前文档
+        // 模拟 Escape：DSH 设置面板支持 useModalLayer（Escape 关闭）
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        } catch { /* ignore */ }
+        // 降级：清空当前文档（面板仍在设置页，但内容清空）
         setDoc(null)
         setDocId(null)
         docIdRef.current = null
@@ -331,8 +335,8 @@ window.__ModuleLoader__.load({
         setNodeCount(0)
         layoutRef.current = { nodes: new Map(), width: 0, height: 0, byDepth: new Map(), byDepthSorted: new Map(), xSorted: [] }
         setDragging(null); setDropHint(null); setDraggingGhost(null)
-        notify(t.exitHint || '已退出（工具栏仍可重新打开文档）')
-      }, [props, notify, t])
+        notify('已退出当前文档。若仍在设置页，请点 DSH 设置右上角 × 或按 Esc 关闭。')
+      }, [props, notify])
 
       // 画布绘制（静态层）——M2：视口裁剪 + label 离屏缓存
       const drawStatic = useCallback(() => {
@@ -1168,9 +1172,14 @@ window.__ModuleLoader__.load({
 
       // 渲染
       return h('div', { style: { padding: '8px', fontFamily: 'var(--dsw-alias-font-family, system-ui)', color: 'var(--dsw-alias-text-secondary, #888)' } },
+        // 顶部栏：标题 + 版本徽标 + 醒目的退出按钮
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, padding: '6px 10px', background: 'rgba(20,40,70,0.5)', border: '1px solid var(--dsw-alias-border-subtle, #2c4a6e)', borderRadius: 8 } },
+          h('span', { style: { fontWeight: 700, fontSize: 14, color: '#dcebff' } }, '项目书（ProjectBook）'),
+          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.4'),
+          h('button', { onClick: exitPanel, style: { ...btn, background: '#8b1a1a', borderColor: '#c0392b', fontWeight: 700, padding: '5px 16px' } }, '✕ ' + t.exit),
+        ),
         // 工具栏
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
-          h('button', { onClick: exitPanel, style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, t.exit),
           h('button', { onClick: startOpenFlow, style: btn }, t.open),
           h('button', { onClick: newFile, style: btn }, t.new),
           h('button', { onClick: loadDemo, style: { ...btn, background: '#233', borderColor: '#355' } }, t.demo),
