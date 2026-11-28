@@ -147,7 +147,7 @@ window.__ModuleLoader__.load({
       let width = nodeType === 'project' ? 3.5 : nodeType === 'subproject' ? 2.6 : nodeType === 'process' ? 2 : 1.5
       if (node?.status === 'done') { color = lighten(color, 0.45); width = Math.max(1, width - 0.5) }
       if (node?.status === 'blocked' || node?.status === 'warning') width += 0.6
-      return { color, width, dash: DASH[node?.branchStyle] || null, t }
+      return { color, width, dash: DASH[node?.branchStyle] || [], t }
     }
 
     function lighten(hex, amount) {
@@ -415,7 +415,7 @@ window.__ModuleLoader__.load({
           const st = styleFor(n.node, theme)
           ctx.strokeStyle = st.color
           ctx.lineWidth = st.width
-          ctx.setLineDash(st.dash)
+          ctx.setLineDash(Array.isArray(st.dash) ? st.dash : [])
           ctx.beginPath()
           const x1 = n.parent.x, y1 = n.parent.y + n.parent.h
           const x2 = n.x, y2 = n.y
@@ -1183,7 +1183,7 @@ window.__ModuleLoader__.load({
         // 顶部栏：标题 + 版本徽标 + 醒目的退出按钮
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, padding: '6px 10px', background: 'rgba(20,40,70,0.5)', border: '1px solid var(--dsw-alias-border-subtle, #2c4a6e)', borderRadius: 8 } },
           h('span', { style: { fontWeight: 700, fontSize: 14, color: '#dcebff' } }, '项目书（ProjectBook）'),
-          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.5'),
+          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.6'),
           h('button', { onClick: exitPanel, style: { ...btn, background: '#8b1a1a', borderColor: '#c0392b', fontWeight: 700, padding: '5px 16px' } }, '✕ ' + t.exit),
         ),
         // 工具栏

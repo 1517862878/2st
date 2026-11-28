@@ -1,6 +1,6 @@
 {
   "name": "dsh-process-tree",
-  "version": "2.5.5",
+  "version": "2.5.6",
   "private": true,
   "type": "module",
   "description": "项目书（ProjectBook）— 把结构文件（JSON）里的「项目 → 分项 → 进程」渲染成科技风枝干树，支持完整编辑与持久化。跑在 DeepSeek Harness 设置页的插件面板。",
