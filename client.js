@@ -196,7 +196,7 @@ window.__ModuleLoader__.load({
     const I18N = {
       zh: {
         open: '打开…', new: '新建', demo: '示例', exit: '退出', add: '添加', save: '保存', undo: '撤销', redo: '重做',
-        fullscreen: '⛶ 全屏', exitFullscreen: '压缩',
+        fullscreen: '⛶ 全屏', exitFullscreen: '压缩', fit: '📐 适配',
         help: '帮助', themeTech: '科技风', themeNeon: '霓虹', status: '状态',
         nodes: '节点', unsaved: '●未保存', pickerTitle: '选择工作目录',
         pickerBusy: '正在打开系统目录选择器…', pickerEmpty: '该目录下暂无文件',
@@ -225,7 +225,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         open: 'Open…', new: 'New', demo: 'Demo', exit: 'Exit', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
-        fullscreen: '⛶ Fullscreen', exitFullscreen: 'Collapse',
+        fullscreen: '⛶ Fullscreen', exitFullscreen: 'Collapse', fit: '📐 Fit',
         help: 'Help', themeTech: 'Tech', themeNeon: 'Neon', status: 'Status',
         nodes: 'nodes', unsaved: '●unsaved', pickerTitle: 'Choose directory',
         pickerBusy: 'Opening system directory picker…', pickerEmpty: 'No files here',
@@ -274,6 +274,7 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = useState(null) // 节点 id
       const [dragging, setDragging] = useState(null) // {id, dx, dy} 拖拽中的节点
       const dragDropRef = useRef(null)   // { targetId, mode: 'child'|'before'|'after' } 落点提示（ref 避免重渲染）
+      const panRef = useRef(null)         // { x0, y0, ox0, oy0 } 空白拖拽平移起点
       const [dropHint, setDropHint] = useState(null) // 同 dragDropRef，供 drawStatic 读取（state 触发重绘）
       const [draggingGhost, setDraggingGhost] = useState(null) // {id, x, y} 拖拽幽灵（画布坐标）
       const [editing, setEditing] = useState(null)   // 双击编辑中节点 id
@@ -520,6 +521,20 @@ window.__ModuleLoader__.load({
         ctx.restore()
       }, [doc, theme, scale, selected, hoverId, view, dragging, dropHint, draggingGhost])
 
+      // 「适配」：缩放让整树宽度适应容器（drawStatic 之后定义，避免 TDZ）
+      const fitView = useCallback(() => {
+        const canvas = staticRef.current
+        if (!canvas || !doc) return
+        const layout = layoutRef.current
+        const cw = canvas.clientWidth || 600
+        const availW = Math.max(120, cw - 32)
+        const s = Math.min(1, availW / Math.max(layout.width || 1, 1))
+        setScale(s)
+        setTimeout(() => {
+          requestAnimationFrame(() => { drawStatic() })
+        }, 30)
+      }, [doc, drawStatic])
+
       // 动画层（折叠/选中脉动）——空帧跳过：无选中或选中在视口外时不重绘
       const drawAnim = useCallback(() => {
         const canvas = animRef.current
@@ -577,10 +592,12 @@ window.__ModuleLoader__.load({
           layoutRef.current = computeLayout(doc.trees || [], {})
         }
         drawStatic()
+        // 打开自动「适配」：整树宽度塞进视口（延后等容器尺寸稳定）
+        const fitTimer = setTimeout(() => { fitView() }, 60)
         let raf
         const loop = () => { drawAnim(); raf = requestAnimationFrame(loop) }
         raf = requestAnimationFrame(loop)
-        return () => cancelAnimationFrame(raf)
+        return () => { cancelAnimationFrame(raf); clearTimeout(fitTimer) }
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [drawStatic, drawAnim])
 
@@ -1068,6 +1085,8 @@ window.__ModuleLoader__.load({
           setDropHint(null)
         } else {
           setSelected(null)
+          // 空白按下 → 开始画布平移（拖拽滑动）
+          panRef.current = { x0: e.clientX - rect.left, y0: e.clientY - rect.top, ox0: viewportRef.current.ox, oy0: viewportRef.current.oy }
         }
       }, [scale])
 
@@ -1090,6 +1109,16 @@ window.__ModuleLoader__.load({
         const py = (e.clientY - rect.top - viewportRef.current.oy) / scale
         const hit = hitTest(layoutRef.current, px, py, 8)
         setHoverId(hit?.id ?? null)
+        // 空白拖拽平移画布
+        if (panRef.current) {
+          const dx = (e.clientX - rect.left) - panRef.current.x0
+          const dy = (e.clientY - rect.top) - panRef.current.y0
+          viewportRef.current.ox = panRef.current.ox0 + dx
+          viewportRef.current.oy = panRef.current.oy0 + dy
+          if (panRafRef.current) cancelAnimationFrame(panRafRef.current)
+          panRafRef.current = requestAnimationFrame(() => { drawStatic() })
+          return
+        }
         if (dragging?.id) {
           // 拖拽中：更新幽灵位置 + 实时落点（draggingGhost/dropHint 变化会触发 drawStatic 重绘）
           setDraggingGhost({ id: dragging.id, x: px, y: py })
@@ -1097,7 +1126,7 @@ window.__ModuleLoader__.load({
           dragDropRef.current = drop
           setDropHint(drop ? { ...drop } : null)
         }
-      }, [scale, dragging, computeDrop])
+      }, [scale, dragging, computeDrop, drawStatic])
 
       // 判断落点是否合法（层级矩阵 / 防环）：客户端预检 + Host 权威
       const dropAllowed = useCallback((drop) => {
@@ -1117,6 +1146,8 @@ window.__ModuleLoader__.load({
       }, [dragging])
 
       const onCanvasMouseUp = useCallback(async (e) => {
+        // 结束空白平移
+        if (panRef.current) { panRef.current = null; return }
         const dragId = dragging?.id
         if (!dragId) return
         const drop = dragDropRef.current
@@ -1206,7 +1237,7 @@ window.__ModuleLoader__.load({
         // 顶部栏：标题 + 版本徽标 + 醒目的退出按钮
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, padding: '6px 10px', background: 'rgba(20,40,70,0.5)', border: '1px solid var(--dsw-alias-border-subtle, #2c4a6e)', borderRadius: 8 } },
           h('span', { style: { fontWeight: 700, fontSize: 14, color: '#dcebff' } }, '项目书（ProjectBook）'),
-          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.7'),
+          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.8'),
           h('button', { onClick: exitPanel, style: { ...btn, background: '#8b1a1a', borderColor: '#c0392b', fontWeight: 700, padding: '5px 16px' } }, '✕ ' + t.exit),
         ),
         // 工具栏
@@ -1221,6 +1252,7 @@ window.__ModuleLoader__.load({
           h('button', { onClick: () => setScale(s => Math.max(0.5, s - 0.1)), style: btn }, '−'),
           h('span', { style: { fontSize: 12 } }, `${Math.round(scale * 100)}%`),
           h('button', { onClick: () => setScale(s => Math.min(2, s + 0.1)), style: btn }, '+'),
+          h('button', { onClick: fitView, style: { ...btn, background: '#233', borderColor: '#355' } }, t.fit),
           h('select', { value: theme, onChange: e => setTheme(e.target.value), style: btn },
             h('option', { value: 'tech' }, t.themeTech),
             h('option', { value: 'neon' }, t.themeNeon)),
@@ -1245,7 +1277,7 @@ window.__ModuleLoader__.load({
           ),
           h('canvas', { ref: staticRef, 'data-layer': 'static', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', cursor: 'crosshair' },
             onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseUp: onCanvasMouseUp,
-            onMouseLeave: () => { setHoverId(null); if (dragging?.id) { setDraggingGhost(null); dragDropRef.current = null; setDropHint(null) } },
+            onMouseLeave: () => { setHoverId(null); panRef.current = null; if (dragging?.id) { setDraggingGhost(null); dragDropRef.current = null; setDropHint(null) } },
             onDoubleClick: onCanvasDoubleClick, onWheel: onCanvasWheel }),
           h('canvas', { ref: animRef, 'data-layer': 'anim', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' } }),
         ),
