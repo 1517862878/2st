@@ -42,12 +42,12 @@
       },
       "versions": [
         {
-          "version": "2.5.0",
-          "publishTimestamp": 1795747823,
+          "version": "2.5.1",
+          "publishTimestamp": 1795871806,
           "source": {
             "type": "git",
             "url": "https://github.com/1517862878/2st",
-            "commit": "4aa0d0e8b6952e55d9ddbd9f420cf4b812af1888"
+            "commit": "04c1783d97286a5958e6b2cf3cc867c7b26458af"
           },
           "engines": {
             "dsh": ">=0.1.0"
