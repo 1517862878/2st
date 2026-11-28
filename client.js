@@ -195,7 +195,7 @@ window.__ModuleLoader__.load({
     // M3 多语言：面板内文案字典（zh/en）
     const I18N = {
       zh: {
-        open: '打开…', new: '新建', demo: '示例', add: '添加', save: '保存', undo: '撤销', redo: '重做',
+        open: '打开…', new: '新建', demo: '示例', exit: '退出', add: '添加', save: '保存', undo: '撤销', redo: '重做',
         help: '帮助', themeTech: '科技风', themeNeon: '霓虹', status: '状态',
         nodes: '节点', unsaved: '●未保存', pickerTitle: '选择工作目录',
         pickerBusy: '正在打开系统目录选择器…', pickerEmpty: '该目录下暂无文件',
@@ -223,7 +223,7 @@ window.__ModuleLoader__.load({
         impCancelled: '已取消导入',
       },
       en: {
-        open: 'Open…', new: 'New', demo: 'Demo', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
+        open: 'Open…', new: 'New', demo: 'Demo', exit: 'Exit', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
         help: 'Help', themeTech: 'Tech', themeNeon: 'Neon', status: 'Status',
         nodes: 'nodes', unsaved: '●unsaved', pickerTitle: 'Choose directory',
         pickerBusy: 'Opening system directory picker…', pickerEmpty: 'No files here',
@@ -251,7 +251,7 @@ window.__ModuleLoader__.load({
         impCancelled: 'Import cancelled',
       },
     }
-    function ProcessTreePanel() {
+    function ProcessTreePanel(props) {
       const staticRef = useRef(null)
       const animRef = useRef(null)
       const [conn, setConn] = useState('未连接')
@@ -310,6 +310,29 @@ window.__ModuleLoader__.load({
       }, [])
 
       const notify = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }, [])
+
+      // 退出项目书面板：优先调 DSH shell 提供的 close（关闭设置面板）；
+      // 不可用时降级为「新建空文档」清空画布（释放面板）。
+      const exitPanel = useCallback(() => {
+        if (typeof props?.close === 'function') {
+          try { props.close() } catch { /* ignore */ }
+          return
+        }
+        // 降级：清空当前文档
+        setDoc(null)
+        setDocId(null)
+        docIdRef.current = null
+        setSelected(null)
+        setEditing(null)
+        storeRef.current = null
+        regRef.current = null
+        dirtyRef.current = false
+        setDirty(false)
+        setNodeCount(0)
+        layoutRef.current = { nodes: new Map(), width: 0, height: 0, byDepth: new Map(), byDepthSorted: new Map(), xSorted: [] }
+        setDragging(null); setDropHint(null); setDraggingGhost(null)
+        notify(t.exitHint || '已退出（工具栏仍可重新打开文档）')
+      }, [props, notify, t])
 
       // 画布绘制（静态层）——M2：视口裁剪 + label 离屏缓存
       const drawStatic = useCallback(() => {
@@ -541,14 +564,12 @@ window.__ModuleLoader__.load({
           .catch(() => setConn('Host 未响应'))
       }, [apiBase])
 
-      // 首次进入自动弹出操作指南（v2.0 面向大众；sessionStorage 记已看）
+      // 首次进入不再自动弹出操作指南（浮层曾遮挡设置面板关闭按钮，导致无法退出）；
+      // 「帮助」按钮仍可随时打开。
       useEffect(() => {
         try {
           const key = 'pt-help-seen-v2'
-          if (!sessionStorage.getItem(key)) {
-            sessionStorage.setItem(key, '1')
-            setHelpOpen(true)
-          }
+          sessionStorage.setItem(key, '1')
         } catch { /* 隐私模式等异常环境静默跳过 */ }
       }, [])
 
@@ -1149,6 +1170,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: { padding: '8px', fontFamily: 'var(--dsw-alias-font-family, system-ui)', color: 'var(--dsw-alias-text-secondary, #888)' } },
         // 工具栏
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 } },
+          h('button', { onClick: exitPanel, style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, t.exit),
           h('button', { onClick: startOpenFlow, style: btn }, t.open),
           h('button', { onClick: newFile, style: btn }, t.new),
           h('button', { onClick: loadDemo, style: { ...btn, background: '#233', borderColor: '#355' } }, t.demo),
