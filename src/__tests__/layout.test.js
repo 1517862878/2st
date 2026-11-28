@@ -227,3 +227,47 @@ test('M2: visibleNodes 交叉视口按 xSorted 二分起点', () => {
   const outside = visibleNodes(layout, { x: layout.width + 500, y: 0, width: 50, height: 50 })
   assert.equal(outside.nodes.size, 0)
 })
+
+// ── 回归：parent 必须存布局条目（带坐标），branchPath 不得 NaN ──────
+test('回归: parent 字段带坐标（枝干不 NaN）', () => {
+  const layout = computeLayout(sampleTrees())
+  for (const [id, n] of layout.nodes) {
+    if (!n.parent) continue
+    // parent 必须是带 x/y/w/h 的布局条目（不是原始树节点对象）
+    assert.ok(Number.isFinite(n.parent.x), `parent(${n.parent.id ?? '?'}).x 应为有限数`)
+    assert.ok(Number.isFinite(n.parent.y))
+    assert.ok(n.parent.h > 0)
+    assert.equal(n.parent.h, NODE_H)
+    const d = branchPath(n.parent, n)
+    assert.ok(!d.includes('NaN'), `branchPath(${id}) 不应含 NaN: ${d}`)
+    assert.match(d, /^M \d/)
+  }
+})
+
+test('回归: 深层嵌套 branchPath 全部有效（5 层）', () => {
+  const deep = [{
+    id: 'r', type: 'project', label: 'R', children: [
+      { id: 'a', type: 'subproject', label: 'A', children: [
+        { id: 'b', type: 'subproject', label: 'B', children: [
+          { id: 'c', type: 'process', label: 'C', children: [
+            { id: 'd', type: 'task', label: 'D' },
+          ] },
+        ] },
+      ] },
+    ],
+  }]
+  const layout = computeLayout(deep)
+  let edges = 0
+  for (const [id, n] of layout.nodes) {
+    if (!n.parent) continue
+    edges++
+    const d = branchPath(n.parent, n)
+    assert.ok(!d.includes('NaN'), `${id} 枝干含 NaN`)
+    // 终点 = 子节点顶部中心
+    const to = d.match(/ (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)$/)
+    assert.ok(to)
+    assert.ok(Math.abs(parseFloat(to[1]) - n.x) < 1e-6)
+    assert.ok(Math.abs(parseFloat(to[2]) - n.y) < 1e-6)
+  }
+  assert.equal(edges, 4)
+})

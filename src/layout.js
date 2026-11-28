@@ -99,11 +99,14 @@ export function computeLayout(trees, view = {}) {
   }
 
   // 前序定位（单趟；子区间按各自宽度均分父区间）
-  function place(node, x0, x1, depth, parent) {
+  // parent 存的是【父节点的布局条目】（带 x/y/w/h 坐标），不是原始树节点——
+  // branchPath/client 绘制读 parent.x/y/h，原始节点对象没有这些字段（NaN 根因）。
+  function place(node, x0, x1, depth, parentEntry) {
     const w = Math.max(measure(node), 1)
     const x = x0 + (x1 - x0) / 2
     const y = PAD + depth * (NODE_H + V_GAP)
-    nodes.set(node.id, { x, y, w: NODE_W, h: NODE_H, depth, node, parent })
+    const entry = { x, y, w: NODE_W, h: NODE_H, depth, node, parent: parentEntry }
+    nodes.set(node.id, entry)
     let bucket = byDepth.get(depth)
     if (!bucket) byDepth.set(depth, (bucket = []))
     bucket.push(node.id)
@@ -116,7 +119,7 @@ export function computeLayout(trees, view = {}) {
         const cw = Math.max(measure(child), 1)
         const chX0 = cx
         cx += cw * step
-        place(child, chX0, cx, depth + 1, node)
+        place(child, chX0, cx, depth + 1, entry)
       }
     }
     return x

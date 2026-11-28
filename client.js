@@ -57,11 +57,13 @@ window.__ModuleLoader__.load({
       const memoW = new Map()
       const collapsed = view || {}
       let maxDepth = 0, totalWidth = 0
-      function place(node, x0, x1, depth, parent) {
+      // parent 存父节点【布局条目】（带坐标），非原始树节点——branchPath/绘制依赖 parent.x/y/h
+      function place(node, x0, x1, depth, parentEntry) {
         const w = Math.max(measure(node, collapsed, memoW), 1)
         const x = x0 + (x1 - x0) / 2
         const y = PAD + depth * (NODE_H + V_GAP)
-        nodes.set(node.id, { x, y, w: NODE_W, h: NODE_H, depth, node, parent })
+        const entry = { x, y, w: NODE_W, h: NODE_H, depth, node, parent: parentEntry }
+        nodes.set(node.id, entry)
         let bucket = byDepth.get(depth)
         if (!bucket) byDepth.set(depth, (bucket = []))
         bucket.push(node.id)
@@ -73,7 +75,7 @@ window.__ModuleLoader__.load({
           for (const child of children) {
             const cw = Math.max(measure(child, collapsed, memoW), 1)
             const chX0 = cx; cx += cw * step
-            place(child, chX0, cx, depth + 1, node)
+            place(child, chX0, cx, depth + 1, entry)
           }
         }
       }
