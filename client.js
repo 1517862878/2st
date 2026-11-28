@@ -1209,25 +1209,29 @@ window.__ModuleLoader__.load({
         if (hit) setEditing(hit.id)
       }, [scale])
 
-      // 滚轮平移（合并到 rAF，避免每帧 setState 抖动）；Ctrl+滚轮缩放
+      // 滚轮：默认缩放（以鼠标位置为锚）；Shift/横向/Alt 滚轮 = 平移
       const onCanvasWheel = useCallback((e) => {
         e.preventDefault()
-        if (e.ctrlKey || e.metaKey) {
+        const isPan = e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)
+        if (!isPan) {
           // 缩放：以鼠标位置为锚
           const rect = e.currentTarget.getBoundingClientRect()
           const mx = e.clientX - rect.left, my = e.clientY - rect.top
           const worldX = (mx - viewportRef.current.ox) / scale
           const worldY = (my - viewportRef.current.oy) / scale
           const factor = e.deltaY > 0 ? 0.9 : 1.1
-          const next = Math.min(2, Math.max(0.5, scale * factor))
+          const next = Math.min(4, Math.max(0.1, scale * factor))
           const k = next / scale
           viewportRef.current.ox = mx - worldX * next
           viewportRef.current.oy = my - worldY * next
           setScale(next)
           return
         }
-        viewportRef.current.ox -= e.deltaX
-        viewportRef.current.oy -= e.deltaY
+        // 平移：Shift/横向滚轮 = X 方向，普通 = Y 方向
+        const dx = e.shiftKey ? e.deltaY : (e.deltaX || 0)
+        const dy = e.shiftKey ? 0 : e.deltaY
+        viewportRef.current.ox -= dx
+        viewportRef.current.oy -= dy
         if (panRafRef.current) cancelAnimationFrame(panRafRef.current)
         panRafRef.current = requestAnimationFrame(() => { drawStatic() })
       }, [scale, drawStatic])
@@ -1237,7 +1241,7 @@ window.__ModuleLoader__.load({
         // 顶部栏：标题 + 版本徽标 + 醒目的退出按钮
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, padding: '6px 10px', background: 'rgba(20,40,70,0.5)', border: '1px solid var(--dsw-alias-border-subtle, #2c4a6e)', borderRadius: 8 } },
           h('span', { style: { fontWeight: 700, fontSize: 14, color: '#dcebff' } }, '项目书（ProjectBook）'),
-          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.8'),
+          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.9'),
           h('button', { onClick: exitPanel, style: { ...btn, background: '#8b1a1a', borderColor: '#c0392b', fontWeight: 700, padding: '5px 16px' } }, '✕ ' + t.exit),
         ),
         // 工具栏
