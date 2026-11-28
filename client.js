@@ -258,12 +258,13 @@ window.__ModuleLoader__.load({
       const [docId, setDocId] = useState(null)
       const [path, setPath] = useState('')
       const [readOnly, setReadOnly] = useState(false)
-      const [doc, setDoc] = useState(null)
+      // doc 初始即有内嵌示例树：打开面板立即可见 71 节点树（不依赖 fetch/Host 连接）
+      const [doc, setDoc] = useState(() => ({ formatVersion: 1, meta: { title: '项目书插件自身 · 开发项目树' }, trees: DEMO_TREES }))
       const [view, setView] = useState({}) // collapsed 等
       const viewRef = useRef({})           // 与 view 同步，供布局重算
       const [theme, setTheme] = useState('tech')
       const [scale, setScale] = useState(1)
-      const [nodeCount, setNodeCount] = useState(0)
+      const [nodeCount, setNodeCount] = useState(() => { let n = 0; const w = (a) => { for (const t of a || []) { n++; w(t.children) } }; w(DEMO_TREES); return n })
       const [dirty, setDirty] = useState(false)
       const [undoable, setUndoable] = useState(false)
       const [redoable, setRedoable] = useState(false)
@@ -295,7 +296,7 @@ window.__ModuleLoader__.load({
       const docIdRef = useRef(null)                       // 与 docId 同步，供导入替换时清空
       const storeRef = useRef(null)   // 内存树（编辑状态）
       const regRef = useRef(null)     // { docId, revision }
-      const layoutRef = useRef({ nodes: new Map(), width: 0, height: 0 })
+      const layoutRef = useRef({ nodes: new Map(), width: 0, height: 0, byDepth: new Map(), byDepthSorted: new Map(), xSorted: [] })
       const viewportRef = useRef({ ox: 0, oy: 0 })
       const dirtyRef = useRef(false)
       const labelCacheRef = useRef(null)   // label 离屏纹理缓存（主题切换才清）
@@ -554,18 +555,30 @@ window.__ModuleLoader__.load({
 
       // 初次渲染 + 动画循环
       useEffect(() => {
+        // 初始文档（内嵌示例树）立即算布局，避免首帧空白
+        const initDocRef = storeRef.current
+        if (initDocRef === null && doc !== null) {
+          storeRef.current = { doc, undoStack: [], redoStack: [], dirty: false }
+          regRef.current = { docId: null, revision: 1 }
+          viewRef.current = {}
+          layoutRef.current = computeLayout(doc.trees || [], {})
+        }
         drawStatic()
         let raf
         const loop = () => { drawAnim(); raf = requestAnimationFrame(loop) }
         raf = requestAnimationFrame(loop)
         return () => cancelAnimationFrame(raf)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [drawStatic, drawAnim])
 
-      // 连接 Host + 打开示例（M1）
+      // 连接 Host + 打开示例（M1）——加超时防挂起（真实环境 fetch 可能永不返回）
       useEffect(() => {
-        fetch(apiBase + 'health')
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 4000)
+        fetch(apiBase + 'health', { signal: ctrl.signal })
           .then(r => r.ok ? setConn('Host 已连接') : setConn('Host 未响应'))
           .catch(() => setConn('Host 未响应'))
+          .finally(() => clearTimeout(timer))
       }, [apiBase])
 
       // 首次进入不再自动弹出操作指南（浮层曾遮挡设置面板关闭按钮，导致无法退出）；
@@ -635,13 +648,16 @@ window.__ModuleLoader__.load({
         } catch (err) { notify(`新建失败: ${err.message}`) }
       }, [apiBase])
 
-      // 加载内置示例项目树（数据内嵌在 client，刷新页面即生效；不依赖 Host 端点/重启）
+      // 加载内置示例项目树（数据内嵌在 client；「示例」按钮手动重载）
       const loadDemo = useCallback(async () => {
         try {
           let doc
           try {
-            // 优先走 Host 端点（拿到完整字段 + 可保存关联）；失败则用内嵌数据
-            const r = await fetch(apiBase + 'files/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+            // 优先走 Host 端点（拿到完整字段）；3s 超时兜底，绝不让 fetch 挂起
+            const ctrl = new AbortController()
+            const timer = setTimeout(() => ctrl.abort(), 3000)
+            const r = await fetch(apiBase + 'files/demo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: ctrl.signal })
+            clearTimeout(timer)
             const data = await r.json()
             if (r.ok && data.doc?.trees?.length) {
               doc = data.doc
@@ -668,15 +684,7 @@ window.__ModuleLoader__.load({
         } catch (err) { notify(`示例载入失败: ${err.message}`) }
       }, [apiBase, computeLayoutFor, notify])
 
-      // 面板挂载时若没有任何文档 → 自动加载示例树（首次打开即有画面）
-      const demoLoadedRef = useRef(false)
-      useEffect(() => {
-        if (demoLoadedRef.current) return
-        if (doc === null) {
-          demoLoadedRef.current = true
-          void loadDemo()
-        }
-      }, [doc, loadDemo])
+      // doc 初始已有内嵌示例树，无需自动加载（保留 ref 防抖动）
 
       // 「打开」流程：1) files/pick 弹系统目录框 → 2) files/list 列 .json → 3) 浮层选文件 → 4) files/open
       const startOpenFlow = useCallback(async () => {
@@ -1175,7 +1183,7 @@ window.__ModuleLoader__.load({
         // 顶部栏：标题 + 版本徽标 + 醒目的退出按钮
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, padding: '6px 10px', background: 'rgba(20,40,70,0.5)', border: '1px solid var(--dsw-alias-border-subtle, #2c4a6e)', borderRadius: 8 } },
           h('span', { style: { fontWeight: 700, fontSize: 14, color: '#dcebff' } }, '项目书（ProjectBook）'),
-          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.4'),
+          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.5'),
           h('button', { onClick: exitPanel, style: { ...btn, background: '#8b1a1a', borderColor: '#c0392b', fontWeight: 700, padding: '5px 16px' } }, '✕ ' + t.exit),
         ),
         // 工具栏
