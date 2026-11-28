@@ -196,6 +196,7 @@ window.__ModuleLoader__.load({
     const I18N = {
       zh: {
         open: '打开…', new: '新建', demo: '示例', exit: '退出', add: '添加', save: '保存', undo: '撤销', redo: '重做',
+        fullscreen: '⛶ 全屏', exitFullscreen: '压缩',
         help: '帮助', themeTech: '科技风', themeNeon: '霓虹', status: '状态',
         nodes: '节点', unsaved: '●未保存', pickerTitle: '选择工作目录',
         pickerBusy: '正在打开系统目录选择器…', pickerEmpty: '该目录下暂无文件',
@@ -224,6 +225,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         open: 'Open…', new: 'New', demo: 'Demo', exit: 'Exit', add: 'Add', save: 'Save', undo: 'Undo', redo: 'Redo',
+        fullscreen: '⛶ Fullscreen', exitFullscreen: 'Collapse',
         help: 'Help', themeTech: 'Tech', themeNeon: 'Neon', status: 'Status',
         nodes: 'nodes', unsaved: '●unsaved', pickerTitle: 'Choose directory',
         pickerBusy: 'Opening system directory picker…', pickerEmpty: 'No files here',
@@ -312,9 +314,20 @@ window.__ModuleLoader__.load({
 
       const notify = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(null), 3000) }, [])
 
-      // 退出项目书面板：优先调 DSH shell 提供的 close（关闭整个设置面板）；
-      // 不可用时依次尝试 Escape 关模态、清空文档回空态。
+      // 全屏放大：画布容器占满整个 DSH 设置面板视图（fixed 覆盖）
+      const [fullscreen, setFullscreen] = useState(false)
+      // 只切 state；重绘由下方 useEffect 监听 fullscreen 延迟触发（容器尺寸变化后）
+      const toggleFullscreen = useCallback(() => {
+        setFullscreen(f => !f)
+      }, [])
+
+      // 退出项目书面板：全屏态先退全屏；再优先调 DSH shell close；最后降级清空
       const exitPanel = useCallback(() => {
+        // 全屏态：先退出全屏
+        if (fullscreen) {
+          setFullscreen(false)
+          return
+        }
         if (typeof props?.close === 'function') {
           try { props.close() } catch { /* ignore */ }
           return
@@ -337,7 +350,7 @@ window.__ModuleLoader__.load({
         layoutRef.current = { nodes: new Map(), width: 0, height: 0, byDepth: new Map(), byDepthSorted: new Map(), xSorted: [] }
         setDragging(null); setDropHint(null); setDraggingGhost(null)
         notify('已退出当前文档。若仍在设置页，请点 DSH 设置右上角 × 或按 Esc 关闭。')
-      }, [props, notify])
+      }, [fullscreen, props, notify])
 
       // 画布绘制（静态层）——M2：视口裁剪 + label 离屏缓存
       const drawStatic = useCallback(() => {
@@ -580,6 +593,16 @@ window.__ModuleLoader__.load({
           .catch(() => setConn('Host 未响应'))
           .finally(() => clearTimeout(timer))
       }, [apiBase])
+
+      // 全屏切换：容器尺寸变化后重绘（等 DOM 更新 + 一帧）
+      useEffect(() => {
+        if (doc === null) return
+        const t = setTimeout(() => {
+          requestAnimationFrame(() => { drawStatic() })
+        }, 40)
+        return () => clearTimeout(t)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [fullscreen, doc])
 
       // 首次进入不再自动弹出操作指南（浮层曾遮挡设置面板关闭按钮，导致无法退出）；
       // 「帮助」按钮仍可随时打开。
@@ -1183,7 +1206,7 @@ window.__ModuleLoader__.load({
         // 顶部栏：标题 + 版本徽标 + 醒目的退出按钮
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8, padding: '6px 10px', background: 'rgba(20,40,70,0.5)', border: '1px solid var(--dsw-alias-border-subtle, #2c4a6e)', borderRadius: 8 } },
           h('span', { style: { fontWeight: 700, fontSize: 14, color: '#dcebff' } }, '项目书（ProjectBook）'),
-          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.6'),
+          h('span', { style: { fontSize: 11, padding: '1px 6px', background: '#1c5f9e', color: '#dcebff', borderRadius: 4 } }, 'v2.5.7'),
           h('button', { onClick: exitPanel, style: { ...btn, background: '#8b1a1a', borderColor: '#c0392b', fontWeight: 700, padding: '5px 16px' } }, '✕ ' + t.exit),
         ),
         // 工具栏
@@ -1205,11 +1228,21 @@ window.__ModuleLoader__.load({
           h('button', { onClick: scanDirClick, style: { ...btn, background: '#233', borderColor: '#355' } }, t.importScan),
           h('button', { onClick: () => setHelpOpen(true), style: { ...btn, background: '#233', borderColor: '#355' } }, t.help),
           h('button', { onClick: () => setLang(l => (l === 'zh' ? 'en' : 'zh')), style: { ...btn, padding: '4px 6px' } }, t.langLabel),
+          h('button', { onClick: toggleFullscreen, style: { ...btn, background: fullscreen ? '#6e2a2a' : '#233', borderColor: '#355' } }, fullscreen ? t.exitFullscreen : t.fullscreen),
           h('span', { style: { fontSize: 12, marginLeft: 'auto' } },
             `${t.status}: ${conn} ｜ ${t.nodes}: ${nodeCount}${dirty ? ` ｜ ${t.unsaved}` : ''}`),
         ),
-        // 画布（双 canvas）
-        h('div', { style: { position: 'relative', width: '100%', height: 520, border: '1px solid var(--dsw-alias-border-subtle, #26466b)', borderRadius: 10, overflow: 'hidden' } },
+        // 画布（双 canvas）——全屏时 fixed 覆盖整个视图
+        h('div', { style: fullscreen
+          ? { position: 'fixed', inset: 0, zIndex: 9990, background: '#0b1220', border: 'none', borderRadius: 0, overflow: 'hidden' }
+          : { position: 'relative', width: '100%', height: 520, border: '1px solid var(--dsw-alias-border-subtle, #26466b)', borderRadius: 10, overflow: 'hidden' } },
+          // 全屏态下的常驻工具条（缩放/退出全屏）
+          fullscreen && h('div', { style: { position: 'absolute', top: 10, right: 10, zIndex: 9991, display: 'flex', gap: 6, alignItems: 'center', background: 'rgba(11,18,32,0.7)', padding: '6px 10px', borderRadius: 8, border: '1px solid #2c4a6e' } },
+            h('button', { onClick: () => setScale(s => Math.max(0.5, s - 0.1)), style: btn }, '−'),
+            h('span', { style: { fontSize: 12, color: '#dcebff', minWidth: 44, textAlign: 'center' } }, `${Math.round(scale * 100)}%`),
+            h('button', { onClick: () => setScale(s => Math.min(4, s + 0.1)), style: btn }, '+'),
+            h('button', { onClick: toggleFullscreen, style: { ...btn, background: '#6e2a2a', borderColor: '#a33' } }, t.exitFullscreen),
+          ),
           h('canvas', { ref: staticRef, 'data-layer': 'static', style: { position: 'absolute', inset: 0, width: '100%', height: '100%', cursor: 'crosshair' },
             onMouseDown: onCanvasMouseDown, onMouseMove: onCanvasMouseMove, onMouseUp: onCanvasMouseUp,
             onMouseLeave: () => { setHoverId(null); if (dragging?.id) { setDraggingGhost(null); dragDropRef.current = null; setDropHint(null) } },
